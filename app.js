@@ -5,6 +5,8 @@ const roomCodeInput = document.querySelector('#roomCode');
 const stage = document.querySelector('#screenStage');
 const screenVideo = document.querySelector('#screenVideo');
 const remoteVideo = document.querySelector('#remoteVideo');
+const remoteCanvas = document.querySelector('#remoteCanvas');
+const remoteCanvasContext = remoteCanvas.getContext('2d');
 const videoGrid = document.querySelector('#videoGrid');
 const mediaNotice = document.querySelector('#mediaNotice');
 const dialog = document.querySelector('#infoDialog');
@@ -12,6 +14,12 @@ let activeRoom = null;
 let stream = null;
 let remoteStream = null;
 let remoteSharing = false;
+let remoteFrameMode = false;
+let fallbackRequestTimer = null;
+let fallbackFrameTimer = null;
+let fallbackFrameBusy = false;
+let fallbackFrameId = 0;
+let lastRenderedFrameId = 0;
 let signalSocket = null;
 let peerId = null;
 let roomPeers = new Set();
@@ -100,6 +108,10 @@ function backHome() {
   remoteSharing = false;
   remoteStream = null;
   remoteVideo.srcObject = null;
+  remoteCanvas.width = 0;
+  remoteCanvas.height = 0;
+  remoteFrameMode = false;
+  stopFallbackFrames();
   updateShareView();
   controlEnabled = false;
   document.querySelector('#toggleControl').classList.remove('on');
@@ -119,7 +131,8 @@ function updateShareView() {
   videoGrid.hidden = sharingCount === 0;
   videoGrid.dataset.count = String(sharingCount);
   screenVideo.hidden = !localSharing;
-  remoteVideo.hidden = !remoteSharing;
+  remoteVideo.hidden = !remoteSharing || remoteFrameMode;
+  remoteCanvas.hidden = !remoteSharing || !remoteFrameMode;
   stage.querySelector('.stage-empty').hidden = sharingCount > 0;
   document.querySelector('#liveBadge').hidden = !localSharing;
   document.querySelector('#remoteLiveBadge').hidden = !remoteSharing;
@@ -133,7 +146,7 @@ function updateShareView() {
 }
 
 function updateMediaNotice() {
-  if (!mediaNotice || !remoteSharing) {
+  if (!mediaNotice || !remoteSharing || remoteFrameMode) {
     if (mediaNotice) mediaNotice.hidden = true;
     return;
   }
@@ -155,6 +168,130 @@ function updateMediaNotice() {
 
 remoteVideo.addEventListener('loadeddata', updateMediaNotice);
 remoteVideo.addEventListener('playing', updateMediaNotice);
+remoteVideo.addEventListener('playing', () => {
+  if (remoteVideo.videoWidth > 0 && remoteFrameMode) {
+    remoteFrameMode = false;
+    lastRenderedFrameId = 0;
+    sendFallbackCommand('fallback:stop');
+    updateShareView();
+  }
+});
+
+function sendFallbackCommand(command) {
+  for (const entry of peerConnections.values()) {
+    if (entry.frameChannel?.readyState === 'open') entry.frameChannel.send(command);
+  }
+}
+
+function stopFallbackFrames() {
+  clearInterval(fallbackFrameTimer);
+  fallbackFrameTimer = null;
+  fallbackFrameBusy = false;
+}
+
+function scheduleFallbackRequest() {
+  clearTimeout(fallbackRequestTimer);
+  fallbackRequestTimer = setTimeout(() => {
+    const channel = [...peerConnections.values()].find(entry => entry.frameChannel?.readyState === 'open')?.frameChannel;
+    if (remoteSharing && remoteVideo.videoWidth === 0 && channel) channel.send('fallback:start');
+  }, 1800);
+}
+
+function startFallbackFrames() {
+  if (fallbackFrameTimer) return;
+  fallbackFrameTimer = setInterval(async () => {
+    const channel = [...peerConnections.values()].find(entry => entry.frameChannel?.readyState === 'open')?.frameChannel;
+    const sourceTrack = stream?.getVideoTracks().find(track => track.readyState === 'live');
+    if (!channel || !sourceTrack || screenVideo.videoWidth <= 0 || screenVideo.videoHeight <= 0 || fallbackFrameBusy || channel.bufferedAmount > 350_000) return;
+    fallbackFrameBusy = true;
+    try {
+      const scale = Math.min(1, 960 / screenVideo.videoWidth, 540 / screenVideo.videoHeight);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(screenVideo.videoWidth * scale));
+      canvas.height = Math.max(1, Math.round(screenVideo.videoHeight * scale));
+      canvas.getContext('2d').drawImage(screenVideo, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.48));
+      if (!blob || blob.size > 400_000 || channel.readyState !== 'open') return;
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const chunkSize = 16_000;
+      const totalChunks = Math.ceil(bytes.length / chunkSize);
+      if (!totalChunks || totalChunks > 26) return;
+      const frameId = ++fallbackFrameId;
+      for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+        if (channel.readyState !== 'open' || channel.bufferedAmount > 500_000) break;
+        const start = chunkIndex * chunkSize;
+        const chunk = bytes.subarray(start, Math.min(start + chunkSize, bytes.length));
+        const packet = new ArrayBuffer(8 + chunk.length);
+        const view = new DataView(packet);
+        view.setUint32(0, frameId);
+        view.setUint16(4, chunkIndex);
+        view.setUint16(6, totalChunks);
+        new Uint8Array(packet, 8).set(chunk);
+        channel.send(packet);
+      }
+    } catch {} finally {
+      fallbackFrameBusy = false;
+    }
+  }, 250);
+}
+
+function receiveFallbackPacket(entry, packet) {
+  const view = new DataView(packet);
+  const frameId = view.getUint32(0);
+  const chunkIndex = view.getUint16(4);
+  const totalChunks = view.getUint16(6);
+  if (!totalChunks || totalChunks > 26 || chunkIndex >= totalChunks || frameId <= lastRenderedFrameId) return;
+  const chunk = packet.slice(8);
+  entry.incomingFrames ||= new Map();
+  let frame = entry.incomingFrames.get(frameId);
+  if (!frame) {
+    if (entry.incomingFrames.size >= 3) entry.incomingFrames.delete(entry.incomingFrames.keys().next().value);
+    frame = { chunks: new Array(totalChunks), received: 0, size: 0, createdAt: Date.now() };
+    entry.incomingFrames.set(frameId, frame);
+  }
+  if (frame.chunks.length !== totalChunks || frame.chunks[chunkIndex]) return;
+  frame.chunks[chunkIndex] = chunk;
+  frame.received++;
+  frame.size += chunk.byteLength;
+  if (frame.size > 400_000) {
+    entry.incomingFrames.delete(frameId);
+    return;
+  }
+  for (const [id, pending] of entry.incomingFrames) if (Date.now() - pending.createdAt > 3000) entry.incomingFrames.delete(id);
+  if (frame.received !== totalChunks) return;
+  const jpeg = new Uint8Array(frame.size);
+  let offset = 0;
+  for (const part of frame.chunks) { jpeg.set(part, offset); offset += part.length; }
+  entry.incomingFrames.delete(frameId);
+  createImageBitmap(new Blob([jpeg], { type: 'image/jpeg' })).then(bitmap => {
+    if (!remoteSharing || frameId <= lastRenderedFrameId) { bitmap.close(); return; }
+    remoteCanvas.width = bitmap.width;
+    remoteCanvas.height = bitmap.height;
+    remoteCanvasContext.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    lastRenderedFrameId = frameId;
+    remoteFrameMode = true;
+    updateShareView();
+  }).catch(() => {});
+}
+
+function attachFrameChannel(entry, channel) {
+  entry.frameChannel = channel;
+  channel.binaryType = 'arraybuffer';
+  channel.onopen = () => {
+    updateMediaNotice();
+    if (remoteSharing && remoteVideo.videoWidth === 0) scheduleFallbackRequest();
+  };
+  channel.onmessage = event => {
+    if (typeof event.data === 'string') {
+      if (event.data === 'fallback:start') startFallbackFrames();
+      else if (event.data === 'fallback:stop') stopFallbackFrames();
+    } else if (event.data instanceof ArrayBuffer && event.data.byteLength >= 8) {
+      receiveFallbackPacket(entry, event.data);
+    }
+  };
+  channel.onclose = () => { if (entry.frameChannel === channel) entry.frameChannel = null; };
+}
 
 function sendSignal(to, signal) {
   if (signalSocket?.readyState === WebSocket.OPEN) {
@@ -170,6 +307,7 @@ async function createPeerConnection(remotePeerId) {
   const transceiver = connection.addTransceiver('video', { direction: 'sendrecv' });
   const entry = { connection, transceiver, pendingCandidates: [] };
   peerConnections.set(remotePeerId, entry);
+  connection.ondatachannel = event => attachFrameChannel(entry, event.channel);
   connection.onicecandidate = event => {
     if (event.candidate) sendSignal(remotePeerId, { type: 'candidate', candidate: event.candidate });
   };
@@ -193,6 +331,10 @@ async function createPeerConnection(remotePeerId) {
 
 async function startPeerNegotiation(remotePeerId) {
   const entry = await createPeerConnection(remotePeerId);
+  if (!entry.frameChannel) {
+    const channel = entry.connection.createDataChannel('screen-frame-fallback', { ordered: false, maxRetransmits: 1 });
+    attachFrameChannel(entry, channel);
+  }
   const offer = await entry.connection.createOffer();
   await entry.connection.setLocalDescription(offer);
   sendSignal(remotePeerId, { type: 'description', description: entry.connection.localDescription });
@@ -231,6 +373,11 @@ function onSignalMessage(message) {
     remoteSharing = false;
     remoteStream = null;
     remoteVideo.srcObject = null;
+    remoteCanvas.width = 0;
+    remoteCanvas.height = 0;
+    remoteFrameMode = false;
+    clearTimeout(fallbackRequestTimer);
+    stopFallbackFrames();
     renderParticipants();
     updateShareView();
   } else if (message.type === 'signal') {
@@ -240,6 +387,14 @@ function onSignalMessage(message) {
     if (remoteSharing) {
       remoteVideo.muted = true;
       remoteVideo.play().catch(() => {});
+      scheduleFallbackRequest();
+    } else {
+      clearTimeout(fallbackRequestTimer);
+      sendFallbackCommand('fallback:stop');
+      stopFallbackFrames();
+      remoteFrameMode = false;
+      remoteCanvas.width = 0;
+      remoteCanvas.height = 0;
     }
     updateShareView();
   }
@@ -281,6 +436,7 @@ function connectToRoom(code, mode, address) {
         if (peerId.localeCompare(remotePeerId) < 0) startPeerNegotiation(remotePeerId).catch(() => toast('Não foi possível iniciar a conexão de vídeo.'));
       }
       showRoom(code, mode === 'create');
+      if (remoteSharing) scheduleFallbackRequest();
       toast('Conectado à sala.');
     } else if (message.type === 'room-error') {
       if (!completed) {
@@ -313,6 +469,7 @@ function connectToRoom(code, mode, address) {
 function stopShare(status = 'Compartilhamento encerrado', notifyPeer = true) {
   const previousStream = stream;
   stream = null;
+  stopFallbackFrames();
   if (previousStream) previousStream.getTracks().forEach(track => track.stop());
   screenVideo.srcObject = null;
   if (notifyPeer && signalSocket?.readyState === WebSocket.OPEN) {
