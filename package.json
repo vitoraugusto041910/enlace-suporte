@@ -1,6 +1,6 @@
 {
   "name": "enlace-suporte",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "Protótipo desktop de salas para suporte e aulas online",
   "main": "main.js",
   "author": "Enlace",
@@ -13,8 +13,7 @@
   "scripts": {
     "start": "electron .",
     "pack": "electron-builder --dir",
-    "dist": "electron-builder --win nsis",
-    "release": "electron-builder --win nsis --publish always"
+    "dist": "electron-builder --win nsis --publish never"
   },
   "devDependencies": {
     "electron": "^41.0.0",
@@ -27,6 +26,7 @@
   "build": {
     "appId": "br.enlace.suporte",
     "productName": "Enlace",
+    "artifactName": "Enlace-Setup-${version}.${ext}",
     "npmRebuild": false,
     "files": [
       "index.html",

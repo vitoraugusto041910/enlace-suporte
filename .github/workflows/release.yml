@@ -21,7 +21,13 @@ jobs:
           cache: npm
       - name: Instalar dependências
         run: npm ci
-      - name: Gerar e publicar instalador e metadados de atualização
-        run: npm run release
+      - name: Gerar instalador e metadados sem publicar em paralelo
+        run: npm run dist
+      - name: Criar uma Release e enviar todos os arquivos juntos
+        shell: pwsh
+        run: |
+          $version = node -p "require('./package.json').version"
+          $installer = "dist/Enlace-Setup-$version.exe"
+          gh release create "$env:GITHUB_REF_NAME" $installer "${installer}.blockmap" dist/latest.yml --title "Enlace $version" --generate-notes --verify-tag
         env:
           GH_TOKEN: ${{ github.token }}
