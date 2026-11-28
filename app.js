@@ -22,6 +22,7 @@ let fallbackFrameId = 0;
 let lastRenderedFrameId = 0;
 let lastRemoteFrameAt = 0;
 let fallbackRequestCount = 0;
+let fallbackSourceStatus = 'unknown';
 let signalSocket = null;
 let peerId = null;
 let roomPeers = new Set();
@@ -122,6 +123,7 @@ function backHome() {
   remoteFrameMode = false;
   lastRemoteFrameAt = 0;
   fallbackRequestCount = 0;
+  fallbackSourceStatus = 'unknown';
   clearTimeout(fallbackRequestTimer);
   stopFallbackFrames();
   updateShareView();
@@ -203,7 +205,12 @@ function updateMediaNotice() {
   if (states.includes('failed') || iceStates.includes('failed')) {
     mediaNotice.textContent = 'A sala conectou, mas a rede bloqueou o caminho do vídeo. Pode ser necessário liberar UDP ou usar uma rede com TURN.';
   } else if (fallbackRequestCount > 0) {
-    mediaNotice.textContent = 'Ainda sem quadros do computador remoto. Tentando recuperar a transmissão…';
+    const fallbackMessages = {
+      waiting: 'A captura de tela do computador remoto está iniciando…',
+      missing: 'O outro computador anunciou a transmissão, mas não há uma captura de tela ativa.',
+      ready: 'A captura remota está ativa; aguardando os quadros da transmissão…'
+    };
+    mediaNotice.textContent = fallbackMessages[fallbackSourceStatus] || 'Ainda sem quadros do computador remoto. Tentando recuperar a transmissão…';
   } else if (states.includes('connected')) {
     mediaNotice.textContent = 'Canal de vídeo conectado; aguardando o primeiro quadro da tela.';
   } else {
@@ -271,23 +278,23 @@ function startFallbackFrames() {
   fallbackFrameTimer = setInterval(async () => {
     const channel = [...peerConnections.values()].find(entry => entry.frameChannel?.readyState === 'open')?.frameChannel;
     const sourceTrack = stream?.getVideoTracks().find(track => track.readyState === 'live');
-    if (!channel || !sourceTrack || screenVideo.videoWidth <= 0 || screenVideo.videoHeight <= 0 || fallbackFrameBusy || channel.bufferedAmount > 350_000) return;
+    if (!channel || !sourceTrack || screenVideo.videoWidth <= 0 || screenVideo.videoHeight <= 0 || fallbackFrameBusy || channel.bufferedAmount > 250_000) return;
     fallbackFrameBusy = true;
     try {
-      const scale = Math.min(1, 960 / screenVideo.videoWidth, 540 / screenVideo.videoHeight);
+      const scale = Math.min(1, 800 / screenVideo.videoWidth, 450 / screenVideo.videoHeight);
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(screenVideo.videoWidth * scale));
       canvas.height = Math.max(1, Math.round(screenVideo.videoHeight * scale));
       canvas.getContext('2d').drawImage(screenVideo, 0, 0, canvas.width, canvas.height);
-      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.48));
-      if (!blob || blob.size > 400_000 || channel.readyState !== 'open') return;
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.42));
+      if (!blob || blob.size > 300_000 || channel.readyState !== 'open') return;
       const bytes = new Uint8Array(await blob.arrayBuffer());
       const chunkSize = 16_000;
       const totalChunks = Math.ceil(bytes.length / chunkSize);
-      if (!totalChunks || totalChunks > 26) return;
+      if (!totalChunks || totalChunks > 20) return;
       const frameId = ++fallbackFrameId;
       for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
-        if (channel.readyState !== 'open' || channel.bufferedAmount > 500_000) break;
+        if (channel.readyState !== 'open') break;
         const start = chunkIndex * chunkSize;
         const chunk = bytes.subarray(start, Math.min(start + chunkSize, bytes.length));
         const packet = new ArrayBuffer(8 + chunk.length);
@@ -301,7 +308,7 @@ function startFallbackFrames() {
     } catch {} finally {
       fallbackFrameBusy = false;
     }
-  }, 250);
+  }, 300);
 }
 
 function receiveFallbackPacket(entry, packet) {
@@ -341,6 +348,7 @@ function receiveFallbackPacket(entry, packet) {
     lastRenderedFrameId = frameId;
     lastRemoteFrameAt = Date.now();
     fallbackRequestCount = 0;
+    fallbackSourceStatus = 'unknown';
     remoteFrameMode = true;
     updateShareView();
     scheduleFallbackRequest();
@@ -356,8 +364,15 @@ function attachFrameChannel(entry, channel) {
   };
   channel.onmessage = event => {
     if (typeof event.data === 'string') {
-      if (event.data === 'fallback:start') startFallbackFrames();
-      else if (event.data === 'fallback:stop') stopFallbackFrames();
+      if (event.data === 'fallback:start') {
+        const hasTrack = stream?.getVideoTracks().some(track => track.readyState === 'live');
+        channel.send(!hasTrack ? 'fallback:missing' : screenVideo.videoWidth <= 0 ? 'fallback:waiting' : 'fallback:ready');
+        startFallbackFrames();
+      } else if (event.data === 'fallback:stop') stopFallbackFrames();
+      else if (['fallback:waiting', 'fallback:missing', 'fallback:ready'].includes(event.data)) {
+        fallbackSourceStatus = event.data.slice('fallback:'.length);
+        updateMediaNotice();
+      }
     } else if (event.data instanceof ArrayBuffer && event.data.byteLength >= 8) {
       receiveFallbackPacket(entry, event.data);
     }
@@ -489,7 +504,7 @@ async function createPeerConnection(remotePeerId) {
 async function startPeerNegotiation(remotePeerId) {
   const entry = await createPeerConnection(remotePeerId);
   if (!entry.frameChannel) {
-    const channel = entry.connection.createDataChannel('screen-frame-fallback', { ordered: false, maxRetransmits: 1 });
+    const channel = entry.connection.createDataChannel('screen-frame-fallback');
     attachFrameChannel(entry, channel);
   }
   if (!entry.controlChannel) {
@@ -539,6 +554,7 @@ function onSignalMessage(message) {
     remoteFrameMode = false;
     lastRemoteFrameAt = 0;
     fallbackRequestCount = 0;
+    fallbackSourceStatus = 'unknown';
     clearTimeout(fallbackRequestTimer);
     stopFallbackFrames();
     resetControlState();
@@ -553,6 +569,7 @@ function onSignalMessage(message) {
       if (!wasRemoteSharing) {
         lastRemoteFrameAt = 0;
         fallbackRequestCount = 0;
+        fallbackSourceStatus = 'unknown';
       }
       remoteVideo.muted = true;
       remoteVideo.play().catch(() => {});
@@ -564,6 +581,7 @@ function onSignalMessage(message) {
       remoteFrameMode = false;
       lastRemoteFrameAt = 0;
       fallbackRequestCount = 0;
+      fallbackSourceStatus = 'unknown';
       remoteCanvas.width = 0;
       remoteCanvas.height = 0;
       controlGrantedByPeer = false;
@@ -606,6 +624,7 @@ function connectToRoom(code, mode, address) {
       remoteSharing = Boolean(message.sharingPeers?.length);
       lastRemoteFrameAt = 0;
       fallbackRequestCount = 0;
+      fallbackSourceStatus = 'unknown';
       if (!rooms.includes(code)) {
         rooms.unshift(code);
         renderRooms();
@@ -731,6 +750,7 @@ async function chooseAndShareScreen() {
     stream = nextStream;
     await window.enlaceApp?.setScreenSharing?.(true);
     screenVideo.srcObject = nextStream;
+    await screenVideo.play().catch(() => {});
     await Promise.all([...peerConnections.values()].map(entry => entry.transceiver.sender.replaceTrack(videoTrack)));
     if (signalSocket?.readyState === WebSocket.OPEN) {
       signalSocket.send(JSON.stringify({ type: 'sharing-state', active: true }));
