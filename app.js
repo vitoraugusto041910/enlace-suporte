@@ -20,6 +20,8 @@ let fallbackFrameTimer = null;
 let fallbackFrameBusy = false;
 let fallbackFrameId = 0;
 let lastRenderedFrameId = 0;
+let lastRemoteFrameAt = 0;
+let fallbackRequestCount = 0;
 let signalSocket = null;
 let peerId = null;
 let roomPeers = new Set();
@@ -118,6 +120,9 @@ function backHome() {
   remoteCanvas.width = 0;
   remoteCanvas.height = 0;
   remoteFrameMode = false;
+  lastRemoteFrameAt = 0;
+  fallbackRequestCount = 0;
+  clearTimeout(fallbackRequestTimer);
   stopFallbackFrames();
   updateShareView();
   resetControlState();
@@ -158,7 +163,10 @@ function updateControlView() {
   button.disabled = false;
   button.classList.toggle('on', controlGrantedByPeer || controlGrantedToPeer);
   if (controlGrantedByPeer) {
-    description.textContent = 'Você pode controlar o computador da outra pessoa. Clique na imagem para enviar mouse e teclado.';
+    const videoReady = lastRemoteFrameAt && Date.now() - lastRemoteFrameAt < 2200;
+    description.textContent = videoReady
+      ? 'Você pode controlar o computador da outra pessoa. Clique na imagem para enviar mouse e teclado.'
+      : 'Permissão concedida; aguardando a imagem da tela. O mouse só funciona quando o vídeo aparecer.';
     button.textContent = 'Encerrar controle remoto';
   } else if (controlGrantedToPeer) {
     description.textContent = 'A pessoa conectada pode controlar este computador. Você pode interromper a permissão agora.';
@@ -186,7 +194,7 @@ function updateMediaNotice() {
     if (mediaNotice) mediaNotice.hidden = true;
     return;
   }
-  if (remoteVideo.videoWidth > 0 && remoteVideo.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+  if (lastRemoteFrameAt && Date.now() - lastRemoteFrameAt < 2200) {
     mediaNotice.hidden = true;
     return;
   }
@@ -194,6 +202,8 @@ function updateMediaNotice() {
   const iceStates = [...peerConnections.values()].map(entry => entry.connection.iceConnectionState);
   if (states.includes('failed') || iceStates.includes('failed')) {
     mediaNotice.textContent = 'A sala conectou, mas a rede bloqueou o caminho do vídeo. Pode ser necessário liberar UDP ou usar uma rede com TURN.';
+  } else if (fallbackRequestCount > 0) {
+    mediaNotice.textContent = 'Ainda sem quadros do computador remoto. Tentando recuperar a transmissão…';
   } else if (states.includes('connected')) {
     mediaNotice.textContent = 'Canal de vídeo conectado; aguardando o primeiro quadro da tela.';
   } else {
@@ -205,13 +215,29 @@ function updateMediaNotice() {
 remoteVideo.addEventListener('loadeddata', updateMediaNotice);
 remoteVideo.addEventListener('playing', updateMediaNotice);
 remoteVideo.addEventListener('playing', () => {
-  if (remoteVideo.videoWidth > 0 && remoteFrameMode) {
+  if (remoteVideo.videoWidth > 0) noteRemoteVideoFrame();
+});
+
+function noteRemoteVideoFrame() {
+  lastRemoteFrameAt = Date.now();
+  if (remoteFrameMode) {
     remoteFrameMode = false;
     lastRenderedFrameId = 0;
     sendFallbackCommand('fallback:stop');
     updateShareView();
-  }
-});
+  } else updateMediaNotice();
+  updateControlView();
+}
+
+if (typeof remoteVideo.requestVideoFrameCallback === 'function') {
+  const watchRemoteVideoFrames = () => {
+    remoteVideo.requestVideoFrameCallback(() => {
+      noteRemoteVideoFrame();
+      watchRemoteVideoFrames();
+    });
+  };
+  watchRemoteVideoFrames();
+}
 
 function sendFallbackCommand(command) {
   for (const entry of peerConnections.values()) {
@@ -228,8 +254,15 @@ function stopFallbackFrames() {
 function scheduleFallbackRequest() {
   clearTimeout(fallbackRequestTimer);
   fallbackRequestTimer = setTimeout(() => {
+    if (!remoteSharing) return;
     const channel = [...peerConnections.values()].find(entry => entry.frameChannel?.readyState === 'open')?.frameChannel;
-    if (remoteSharing && remoteVideo.videoWidth === 0 && channel) channel.send('fallback:start');
+    if ((!lastRemoteFrameAt || Date.now() - lastRemoteFrameAt >= 2200) && channel) {
+      fallbackRequestCount++;
+      channel.send('fallback:start');
+      updateMediaNotice();
+    }
+    updateControlView();
+    scheduleFallbackRequest();
   }, 1800);
 }
 
@@ -306,8 +339,11 @@ function receiveFallbackPacket(entry, packet) {
     remoteCanvasContext.drawImage(bitmap, 0, 0);
     bitmap.close();
     lastRenderedFrameId = frameId;
+    lastRemoteFrameAt = Date.now();
+    fallbackRequestCount = 0;
     remoteFrameMode = true;
     updateShareView();
+    scheduleFallbackRequest();
   }).catch(() => {});
 }
 
@@ -501,6 +537,8 @@ function onSignalMessage(message) {
     remoteCanvas.width = 0;
     remoteCanvas.height = 0;
     remoteFrameMode = false;
+    lastRemoteFrameAt = 0;
+    fallbackRequestCount = 0;
     clearTimeout(fallbackRequestTimer);
     stopFallbackFrames();
     resetControlState();
@@ -509,8 +547,13 @@ function onSignalMessage(message) {
   } else if (message.type === 'signal') {
     handlePeerSignal(message.from, message.signal).catch(() => toast('A negociação do vídeo falhou. Tente entrar novamente na sala.'));
   } else if (message.type === 'sharing-state') {
+    const wasRemoteSharing = remoteSharing;
     remoteSharing = message.active;
     if (remoteSharing) {
+      if (!wasRemoteSharing) {
+        lastRemoteFrameAt = 0;
+        fallbackRequestCount = 0;
+      }
       remoteVideo.muted = true;
       remoteVideo.play().catch(() => {});
       scheduleFallbackRequest();
@@ -519,6 +562,8 @@ function onSignalMessage(message) {
       sendFallbackCommand('fallback:stop');
       stopFallbackFrames();
       remoteFrameMode = false;
+      lastRemoteFrameAt = 0;
+      fallbackRequestCount = 0;
       remoteCanvas.width = 0;
       remoteCanvas.height = 0;
       controlGrantedByPeer = false;
@@ -559,6 +604,8 @@ function connectToRoom(code, mode, address) {
       peerId = message.peerId;
       roomPeers = new Set(message.peers);
       remoteSharing = Boolean(message.sharingPeers?.length);
+      lastRemoteFrameAt = 0;
+      fallbackRequestCount = 0;
       if (!rooms.includes(code)) {
         rooms.unshift(code);
         renderRooms();
