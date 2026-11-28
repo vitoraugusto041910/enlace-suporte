@@ -156,7 +156,7 @@ function removeSocketFromRoom(socket) {
 }
 
 function startSignalingServer() {
-  signalingServer = new WebSocketServer({ host: '0.0.0.0', port: SIGNAL_PORT, maxPayload: 256 * 1024 });
+  signalingServer = new WebSocketServer({ host: '0.0.0.0', port: SIGNAL_PORT, maxPayload: 600 * 1024 });
   signalingServer.on('connection', socket => {
     socket.peerId = randomUUID();
     socket.roomCode = null;
@@ -204,7 +204,7 @@ function startSignalingServer() {
         const peers = [...room].map(peer => peer.peerId);
         socket.roomCode = message.roomCode;
         room.add(socket);
-        sendSocketMessage(socket, { type: 'joined', peerId: socket.peerId, peers, sharingPeers: [...room].filter(peer => peer !== socket && peer.isSharing).map(peer => peer.peerId) });
+        sendSocketMessage(socket, { type: 'joined', peerId: socket.peerId, peers, sharingPeers: [...room].filter(peer => peer !== socket && peer.isSharing).map(peer => peer.peerId), sharingQualities: Object.fromEntries([...room].filter(peer => peer !== socket && peer.isSharing).map(peer => [peer.peerId, peer.shareQuality || 'standard'])) });
         for (const peer of room) {
           if (peer !== socket) sendSocketMessage(peer, { type: 'peer-joined', peerId: socket.peerId });
         }
@@ -215,12 +215,12 @@ function startSignalingServer() {
       if (!room) return;
       if (message.type === 'screen-frame') {
         const valid = socket.isSharing && Number.isInteger(message.frameId) && message.frameId >= 0 &&
-          typeof message.data === 'string' && message.data.length <= 80_000 && /^[A-Za-z0-9+/]+={0,2}$/.test(message.data);
+          typeof message.data === 'string' && message.data.length <= (message.quality === '1080p' ? 480_000 : 80_000) && /^[A-Za-z0-9+/]+={0,2}$/.test(message.data);
         if (!valid) {
           sendSocketMessage(socket, { type: 'screen-frame-ack', frameId: message.frameId, accepted: false, forwarded: 0, reason: socket.isSharing ? 'payload-invalido' : 'estado-nao-compartilhando' });
           return;
         }
-        const relay = JSON.stringify({ type: 'screen-frame', peerId: socket.peerId, frameId: message.frameId, data: message.data });
+        const relay = JSON.stringify({ type: 'screen-frame', peerId: socket.peerId, frameId: message.frameId, quality: message.quality === '1080p' ? '1080p' : 'standard', data: message.data });
         let forwarded = 0;
         for (const peer of room) {
           if (peer !== socket && peer.readyState === WebSocket.OPEN && peer.bufferedAmount < 750_000) {
@@ -234,8 +234,9 @@ function startSignalingServer() {
         if (target) sendSocketMessage(target, { type: 'signal', from: socket.peerId, signal: message.signal });
       } else if (message.type === 'sharing-state') {
         socket.isSharing = Boolean(message.active);
+        socket.shareQuality = message.quality === '1080p' ? '1080p' : 'standard';
         for (const peer of room) {
-          if (peer !== socket) sendSocketMessage(peer, { type: 'sharing-state', peerId: socket.peerId, active: socket.isSharing });
+          if (peer !== socket) sendSocketMessage(peer, { type: 'sharing-state', peerId: socket.peerId, active: socket.isSharing, quality: socket.shareQuality });
         }
       } else if (message.type === 'leave') {
         removeSocketFromRoom(socket);

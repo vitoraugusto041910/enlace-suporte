@@ -22,6 +22,7 @@ let remoteFrameMode = false;
 let remoteDirectVideoActive = false;
 let fallbackRequestTimer = null;
 let fallbackFrameTimer = null;
+let shareQuality = 'standard';
 let fallbackFrameBusy = false;
 let fallbackFrameId = 0;
 let lastRemoteFrameAt = 0;
@@ -349,20 +350,22 @@ function startFallbackFrames() {
     fallbackFrameBusy = true;
     try {
       const canvas = document.createElement('canvas');
-      let scale = Math.min(1, 800 / screenVideo.videoWidth, 450 / screenVideo.videoHeight);
-      let quality = 0.34;
+      const highQuality = shareQuality === '1080p';
+      const maxBytes = highQuality ? 350_000 : 56_000;
+      let scale = highQuality ? Math.min(1, 1920 / screenVideo.videoWidth, 1080 / screenVideo.videoHeight) : Math.min(1, 800 / screenVideo.videoWidth, 450 / screenVideo.videoHeight);
+      let quality = highQuality ? 0.72 : 0.34;
       let blob = null;
-      for (let attempt = 0; attempt < 12; attempt++) {
+      for (let attempt = 0; attempt < (highQuality ? 16 : 12); attempt++) {
         canvas.width = Math.max(1, Math.round(screenVideo.videoWidth * scale));
         canvas.height = Math.max(1, Math.round(screenVideo.videoHeight * scale));
         canvas.getContext('2d').drawImage(screenVideo, 0, 0, canvas.width, canvas.height);
         blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
         if (!blob) break;
-        if (blob.size <= 56_000) break;
+        if (blob.size <= maxBytes) break;
         if (quality > 0.12) quality = Math.max(0.12, quality * 0.72);
         else { scale = Math.max(0.2, scale * 0.75); quality = 0.24; }
       }
-      if (!blob || blob.size > 56_000) {
+      if (!blob || blob.size > maxBytes) {
         mediaDiagnostics.lastError = blob ? `quadro acima do limite: ${blob.size} bytes` : 'canvas.toBlob retornou vazio';
         updateMediaDiagnostics();
         for (const channel of channels) if (channel.readyState === 'open') channel.send(blob ? 'fallback:oversize' : 'fallback:encodeerror');
@@ -372,7 +375,7 @@ function startFallbackFrames() {
       mediaDiagnostics.encoded++;
       const chunkSize = 8_000;
       const totalChunks = Math.ceil(bytes.length / chunkSize);
-      if (!totalChunks || totalChunks > 32) return;
+      if (!totalChunks || totalChunks > 48) return;
       const frameId = ++fallbackFrameId;
       for (const channel of channels) {
         if (channel.readyState !== 'open' || channel.bufferedAmount > 250_000) continue;
@@ -395,7 +398,7 @@ function startFallbackFrames() {
         for (let offset = 0; offset < bytes.length; offset += 0x8000) {
           binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
         }
-        signalSocket.send(JSON.stringify({ type: 'screen-frame', frameId, data: btoa(binary) }));
+        signalSocket.send(JSON.stringify({ type: 'screen-frame', frameId, quality: highQuality ? '1080p' : 'standard', data: btoa(binary) }));
         mediaDiagnostics.relaySent++;
       }
       updateMediaDiagnostics();
@@ -410,7 +413,7 @@ function startFallbackFrames() {
     } finally {
       fallbackFrameBusy = false;
     }
-  }, 300);
+  }, shareQuality === '1080p' ? 500 : 300);
 }
 
 function receiveFallbackPacket(entry, packet, fromRoomRelay = false) {
@@ -419,7 +422,8 @@ function receiveFallbackPacket(entry, packet, fromRoomRelay = false) {
   const chunkIndex = view.getUint16(4);
   const totalChunks = view.getUint16(6);
   entry.lastRenderedFrameId ||= 0;
-  if (!totalChunks || totalChunks > 32 || chunkIndex >= totalChunks || frameId <= entry.lastRenderedFrameId) {
+  const maxFrameBytes = entry.remoteQuality === '1080p' ? 350_000 : 56_000;
+  if (!totalChunks || totalChunks > 48 || chunkIndex >= totalChunks || frameId <= entry.lastRenderedFrameId) {
     mediaDiagnostics.rejected++;
     updateMediaDiagnostics();
     return;
@@ -442,7 +446,7 @@ function receiveFallbackPacket(entry, packet, fromRoomRelay = false) {
   frame.chunks[chunkIndex] = chunk;
   frame.received++;
   frame.size += chunk.byteLength;
-  if (frame.size > 56_000) {
+  if (frame.size > maxFrameBytes) {
     entry.incomingFrames.delete(frameId);
     return;
   }
@@ -710,6 +714,7 @@ function onSignalMessage(message) {
   } else if (message.type === 'sharing-state') {
     const wasRemoteSharing = remoteSharingPeers.size > 0;
     const entry = peerConnections.get(message.peerId);
+    if (entry) entry.remoteQuality = message.quality === '1080p' ? '1080p' : 'standard';
     if (message.active) remoteSharingPeers.add(message.peerId);
     else remoteSharingPeers.delete(message.peerId);
     remoteSharing = remoteSharingPeers.size > 0;
@@ -766,9 +771,10 @@ function receiveRelayedFrame(relayPacket) {
   receiveRelayedJpeg(sourcePeerId, frameId, jpeg);
 }
 
-function receiveRelayedJpeg(sourcePeerId, frameId, jpeg) {
+function receiveRelayedJpeg(sourcePeerId, frameId, jpeg, quality = 'standard') {
   mediaDiagnostics.relayReceived++;
-  if (!remoteSharingPeers.has(sourcePeerId) || !jpeg.byteLength || jpeg.byteLength > 56_000) {
+  const maxFrameBytes = quality === '1080p' ? 350_000 : 56_000;
+  if (!remoteSharingPeers.has(sourcePeerId) || !jpeg.byteLength || jpeg.byteLength > maxFrameBytes) {
     mediaDiagnostics.rejected++;
     mediaDiagnostics.lastError = `relay filtrado; origem=${sourcePeerId.slice(0, 8)} ativa=${remoteSharingPeers.has(sourcePeerId)} tamanho=${jpeg.byteLength}`;
     updateMediaDiagnostics();
@@ -781,6 +787,7 @@ function receiveRelayedJpeg(sourcePeerId, frameId, jpeg) {
     updateMediaDiagnostics();
     return;
   }
+  entry.remoteQuality = quality === '1080p' ? '1080p' : 'standard';
   const packet = new ArrayBuffer(8 + jpeg.byteLength);
   const view = new DataView(packet);
   view.setUint32(0, frameId);
@@ -832,7 +839,7 @@ function connectToRoom(code, mode, address) {
         const binary = atob(message.data);
         const jpeg = new Uint8Array(binary.length);
         for (let index = 0; index < binary.length; index++) jpeg[index] = binary.charCodeAt(index);
-        receiveRelayedJpeg(message.peerId, message.frameId, jpeg);
+        receiveRelayedJpeg(message.peerId, message.frameId, jpeg, message.quality);
       } catch (error) {
         console.error('Falha ao decodificar quadro retransmitido:', error);
       }
@@ -857,6 +864,8 @@ function connectToRoom(code, mode, address) {
       }
       for (const remotePeerId of roomPeers) {
         createPeerConnection(remotePeerId).catch(() => toast('Não foi possível preparar o vídeo deste participante.'));
+        const remoteEntry = peerConnections.get(remotePeerId);
+        if (remoteEntry) remoteEntry.remoteQuality = message.sharingQualities?.[remotePeerId] === '1080p' ? '1080p' : 'standard';
         if (peerId.localeCompare(remotePeerId) < 0) startPeerNegotiation(remotePeerId).catch(() => toast('Não foi possível iniciar a conexão de vídeo.'));
       }
       showRoom(code, mode === 'create');
@@ -981,14 +990,38 @@ document.addEventListener('fullscreenchange', () => {
   stageFullscreenButton.setAttribute('aria-label', stageFullscreenButton.title);
 });
 
-async function chooseAndShareScreen() {
+function selectShareQuality() {
+  const dialog = document.querySelector('#shareQualityDialog');
+  return new Promise(resolve => {
+    const finish = quality => {
+      dialog.close();
+      dialog.removeEventListener('cancel', cancel);
+      resolve(quality);
+    };
+    const cancel = event => { event.preventDefault(); finish(null); };
+    dialog.addEventListener('cancel', cancel, { once: true });
+    document.querySelector('#qualityStandard').onclick = () => finish('standard');
+    document.querySelector('#quality1080p').onclick = () => finish('1080p');
+    document.querySelector('#cancelShareQuality').onclick = () => finish(null);
+    document.querySelector('#cancelShareQualityButton').onclick = () => finish(null);
+    dialog.showModal();
+  });
+}
+
+async function chooseAndShareScreen(askQuality = true) {
   if (!navigator.mediaDevices?.getDisplayMedia) {
     toast('Compartilhamento de tela indisponível neste navegador.');
     return;
   }
+  if (askQuality) {
+    const selectedQuality = await selectShareQuality();
+    if (!selectedQuality) return;
+    shareQuality = selectedQuality;
+  }
   const previousStream = stream;
   try {
-    const nextStream = await navigator.mediaDevices.getDisplayMedia({video:{frameRate:20}, audio:false});
+    const highQuality = shareQuality === '1080p';
+    const nextStream = await navigator.mediaDevices.getDisplayMedia({video: highQuality ? {frameRate:20, width:{ideal:1920}, height:{ideal:1080}} : {frameRate:20}, audio:false});
     const videoTrack = nextStream.getVideoTracks()[0];
     if (!videoTrack) {
       nextStream.getTracks().forEach(track => track.stop());
@@ -1002,7 +1035,7 @@ async function chooseAndShareScreen() {
     await Promise.all([...peerConnections.values()].map(entry => entry.transceiver.sender.replaceTrack(videoTrack)));
     startFallbackFrames();
     if (signalSocket?.readyState === WebSocket.OPEN) {
-      signalSocket.send(JSON.stringify({ type: 'sharing-state', active: true }));
+      signalSocket.send(JSON.stringify({ type: 'sharing-state', active: true, quality: shareQuality }));
     }
     updateShareView();
     videoTrack.addEventListener('ended', () => {
@@ -1015,7 +1048,7 @@ async function chooseAndShareScreen() {
 }
 
 document.querySelector('#shareScreen').addEventListener('click', () => chooseAndShareScreen());
-document.querySelector('#switchScreen').addEventListener('click', () => chooseAndShareScreen());
+document.querySelector('#switchScreen').addEventListener('click', () => chooseAndShareScreen(false));
 document.querySelector('#stopShare').addEventListener('click', () => stopShare());
 
 
