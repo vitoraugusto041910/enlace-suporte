@@ -25,6 +25,7 @@ let fallbackFrameId = 0;
 let lastRemoteFrameAt = 0;
 let fallbackRequestCount = 0;
 let fallbackSourceStatus = 'unknown';
+const mediaDiagnostics = { encoded: 0, rtcChunksSent: 0, relaySent: 0, serverAccepted: 0, serverForwarded: 0, relayReceived: 0, rendered: 0, rejected: 0, lastError: 'nenhum' };
 let signalSocket = null;
 let peerId = null;
 let roomPeers = new Set();
@@ -231,6 +232,37 @@ function updateMediaNotice() {
   mediaNotice.hidden = false;
 }
 
+function updateMediaDiagnostics() {
+  const output = document.querySelector('#mediaDiagnosticsOutput');
+  if (!output) return;
+  const localTrack = stream?.getVideoTracks().find(track => track.readyState === 'live');
+  const rtc = [...peerConnections.values()].map(entry => `${entry.peerId.slice(0, 8)}:${entry.connection.connectionState}/${entry.frameChannel?.readyState || 'sem-canal'}`).join('\n') || 'nenhum';
+  output.textContent = [
+    `Versao: ${document.querySelector('#appVersion')?.textContent || 'aplicativo'}`,
+    `Papel: ${roomIsHost ? 'anfitriao' : 'convidado'} | Sala: ${activeRoom || 'fora da sala'}`,
+    `Captura local: ${localTrack ? `${localTrack.readyState} ${screenVideo.videoWidth}x${screenVideo.videoHeight}` : 'desligada'}`,
+    `Compartilhando remoto: ${[...remoteSharingPeers].map(id => id.slice(0, 8)).join(', ') || 'nenhum'}`,
+    `Socket da sala: ${signalSocket?.readyState === WebSocket.OPEN ? 'aberto' : 'fechado'}`,
+    `Quadros codificados: ${mediaDiagnostics.encoded}`,
+    `Pedaços enviados por WebRTC: ${mediaDiagnostics.rtcChunksSent}`,
+    `Quadros enviados ao relay: ${mediaDiagnostics.relaySent}`,
+    `Relay aceitos pelo host: ${mediaDiagnostics.serverAccepted}`,
+    `Destinatarios alcancados pelo relay: ${mediaDiagnostics.serverForwarded}`,
+    `Quadros relay recebidos: ${mediaDiagnostics.relayReceived}`,
+    `Quadros desenhados na tela: ${mediaDiagnostics.rendered}`,
+    `Quadros descartados: ${mediaDiagnostics.rejected}`,
+    `Ultimo erro: ${mediaDiagnostics.lastError}`,
+    `Conexoes RTC:\n${rtc}`
+  ].join('\n');
+}
+
+document.querySelector('#mediaDiagnosticsButton')?.addEventListener('click', () => {
+  updateMediaDiagnostics();
+  document.querySelector('#mediaDiagnosticsDialog')?.showModal();
+});
+document.querySelector('#closeMediaDiagnostics')?.addEventListener('click', () => document.querySelector('#mediaDiagnosticsDialog')?.close());
+document.querySelector('#closeMediaDiagnosticsButton')?.addEventListener('click', () => document.querySelector('#mediaDiagnosticsDialog')?.close());
+
 remoteVideo.addEventListener('loadeddata', updateMediaNotice);
 remoteVideo.addEventListener('playing', updateMediaNotice);
 remoteVideo.addEventListener('playing', () => {
@@ -328,10 +360,13 @@ function startFallbackFrames() {
         else { scale = Math.max(0.2, scale * 0.75); quality = 0.24; }
       }
       if (!blob || blob.size > 56_000) {
+        mediaDiagnostics.lastError = blob ? `quadro acima do limite: ${blob.size} bytes` : 'canvas.toBlob retornou vazio';
+        updateMediaDiagnostics();
         for (const channel of channels) if (channel.readyState === 'open') channel.send(blob ? 'fallback:oversize' : 'fallback:encodeerror');
         return;
       }
       const bytes = new Uint8Array(await blob.arrayBuffer());
+      mediaDiagnostics.encoded++;
       const chunkSize = 8_000;
       const totalChunks = Math.ceil(bytes.length / chunkSize);
       if (!totalChunks || totalChunks > 32) return;
@@ -349,6 +384,7 @@ function startFallbackFrames() {
           view.setUint16(6, totalChunks);
           new Uint8Array(packet, 8).set(chunk);
           channel.send(packet);
+          mediaDiagnostics.rtcChunksSent++;
         }
       }
       if (signalSocket?.readyState === WebSocket.OPEN && peerId) {
@@ -357,9 +393,13 @@ function startFallbackFrames() {
           binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
         }
         signalSocket.send(JSON.stringify({ type: 'screen-frame', frameId, data: btoa(binary) }));
+        mediaDiagnostics.relaySent++;
       }
+      updateMediaDiagnostics();
     } catch (error) {
       console.error('Falha ao enviar quadro da tela:', error);
+      mediaDiagnostics.lastError = `envio: ${error.message || error}`;
+      updateMediaDiagnostics();
       try {
         const channel = [...peerConnections.values()].find(entry => entry.frameChannel?.readyState === 'open')?.frameChannel;
         if (channel) channel.send('fallback:senderror');
@@ -376,8 +416,17 @@ function receiveFallbackPacket(entry, packet, fromRoomRelay = false) {
   const chunkIndex = view.getUint16(4);
   const totalChunks = view.getUint16(6);
   entry.lastRenderedFrameId ||= 0;
-  if (!totalChunks || totalChunks > 32 || chunkIndex >= totalChunks || frameId <= entry.lastRenderedFrameId) return;
-  if (!fromRoomRelay && entry.directVideoActive && Date.now() - entry.lastRemoteFrameAt < 2200) return;
+  if (!totalChunks || totalChunks > 32 || chunkIndex >= totalChunks || frameId <= entry.lastRenderedFrameId) {
+    mediaDiagnostics.rejected++;
+    updateMediaDiagnostics();
+    return;
+  }
+  if (!fromRoomRelay && entry.directVideoActive && Date.now() - entry.lastRemoteFrameAt < 2200) {
+    mediaDiagnostics.rejected++;
+    mediaDiagnostics.lastError = 'fallback P2P ignorado porque RTP parece ativo';
+    updateMediaDiagnostics();
+    return;
+  }
   const chunk = packet.slice(8);
   entry.incomingFrames ||= new Map();
   let frame = entry.incomingFrames.get(frameId);
@@ -407,6 +456,7 @@ function receiveFallbackPacket(entry, packet, fromRoomRelay = false) {
     remoteCanvasContext.drawImage(bitmap, 0, 0);
     bitmap.close();
     entry.lastRenderedFrameId = frameId;
+    mediaDiagnostics.rendered++;
     lastRemoteFrameAt = Date.now();
     entry.lastRemoteFrameAt = lastRemoteFrameAt;
     if (fromRoomRelay) {
@@ -417,9 +467,12 @@ function receiveFallbackPacket(entry, packet, fromRoomRelay = false) {
     fallbackSourceStatus = 'unknown';
     remoteFrameMode = true;
     updateShareView();
+    updateMediaDiagnostics();
     scheduleFallbackRequest();
   }).catch(error => {
     console.error('Falha ao decodificar quadro remoto:', error);
+    mediaDiagnostics.lastError = `decodificacao: ${error.message || error}`;
+    updateMediaDiagnostics();
     if (entry.frameChannel?.readyState === 'open') {
       try { entry.frameChannel.send('fallback:decodeerror'); } catch {}
     }
@@ -483,6 +536,17 @@ function attachControlChannel(entry, channel) {
     if (typeof event.data !== 'string') return;
     let message;
     try { message = JSON.parse(event.data); } catch { return; }
+    if (message.type === 'screen-frame-ack') {
+      if (message.accepted) {
+        mediaDiagnostics.serverAccepted++;
+        mediaDiagnostics.serverForwarded += message.forwarded || 0;
+        mediaDiagnostics.lastError = message.forwarded ? 'nenhum' : 'servidor aceitou, mas nao encaminhou a nenhum participante';
+      } else {
+        mediaDiagnostics.lastError = `servidor recusou quadro: ${message.reason || 'motivo desconhecido'}`;
+      }
+      updateMediaDiagnostics();
+      return;
+    }
     if (message.type === 'control:request') {
       if (!stream?.getVideoTracks().some(track => track.readyState === 'live') || controlPromptOpen || controlGrantedToPeer) {
         if (controlGrantedToPeer) return;
@@ -711,9 +775,20 @@ function receiveRelayedFrame(relayPacket) {
 }
 
 function receiveRelayedJpeg(sourcePeerId, frameId, jpeg) {
-  if (!remoteSharingPeers.has(sourcePeerId) || !jpeg.byteLength || jpeg.byteLength > 56_000) return;
+  mediaDiagnostics.relayReceived++;
+  if (!remoteSharingPeers.has(sourcePeerId) || !jpeg.byteLength || jpeg.byteLength > 56_000) {
+    mediaDiagnostics.rejected++;
+    mediaDiagnostics.lastError = `relay filtrado; origem=${sourcePeerId.slice(0, 8)} ativa=${remoteSharingPeers.has(sourcePeerId)} tamanho=${jpeg.byteLength}`;
+    updateMediaDiagnostics();
+    return;
+  }
   const entry = peerConnections.get(sourcePeerId);
-  if (!entry) return;
+  if (!entry) {
+    mediaDiagnostics.rejected++;
+    mediaDiagnostics.lastError = `conexao remota nao encontrada: ${sourcePeerId.slice(0, 8)}`;
+    updateMediaDiagnostics();
+    return;
+  }
   const packet = new ArrayBuffer(8 + jpeg.byteLength);
   const view = new DataView(packet);
   view.setUint32(0, frameId);
@@ -766,6 +841,7 @@ function connectToRoom(code, mode, address) {
       clearTimeout(timeout);
       peerId = message.peerId;
       roomPeers = new Set(message.peers);
+      Object.assign(mediaDiagnostics, { encoded: 0, rtcChunksSent: 0, relaySent: 0, serverAccepted: 0, serverForwarded: 0, relayReceived: 0, rendered: 0, rejected: 0, lastError: 'nenhum' });
       remoteSharing = Boolean(message.sharingPeers?.length);
       remoteSharingPeers = new Set(message.sharingPeers || []);
       remoteDirectVideoActive = false;

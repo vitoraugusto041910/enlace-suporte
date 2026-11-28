@@ -94,3 +94,5 @@
 :root[data-theme="dark"] .room-network button{background:#293326;color:#c5dfa6}
 :root[data-theme="dark"] .room-network>div{color:#d5dcd2}
 @media(max-width:760px){.room-network{max-width:100%}.video-grid[data-count="2"]{grid-template-columns:1fr}.video-grid[data-count="2"] video{min-height:0}}
+
+.diagnostic-output{max-height:42vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid var(--line);border-radius:6px;padding:12px;background:var(--paper);font:10px/1.65 var(--mono);color:var(--ink)}
