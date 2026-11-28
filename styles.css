@@ -83,6 +83,8 @@
 .video-grid[hidden]{display:none!important}
 .video-grid video{min-width:0;min-height:0}
 .remote-live-badge{left:auto;right:14px}
+.media-notice{position:absolute;z-index:2;left:50%;bottom:13px;transform:translateX(-50%);width:max-content;max-width:calc(100% - 28px);padding:8px 11px;border:1px solid #65705e;border-radius:5px;background:#171c17eF;color:#e5e9df;font:10px var(--sans);line-height:1.45;text-align:center;box-shadow:0 3px 12px #0005}
+.media-notice[hidden]{display:none!important}
 :root[data-theme="dark"] .server-input-wrap input{background:#171c17;border-color:var(--line);color:var(--ink)}
 :root[data-theme="dark"] .room-network button{background:#293326;color:#c5dfa6}
 :root[data-theme="dark"] .room-network>div{color:#d5dcd2}

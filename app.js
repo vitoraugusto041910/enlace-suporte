@@ -6,6 +6,7 @@ const stage = document.querySelector('#screenStage');
 const screenVideo = document.querySelector('#screenVideo');
 const remoteVideo = document.querySelector('#remoteVideo');
 const videoGrid = document.querySelector('#videoGrid');
+const mediaNotice = document.querySelector('#mediaNotice');
 const dialog = document.querySelector('#infoDialog');
 let activeRoom = null;
 let stream = null;
@@ -128,7 +129,32 @@ function updateShareView() {
     : localSharing ? 'Você está compartilhando'
       : remoteSharing ? 'Outra pessoa está compartilhando'
         : 'Aguardando compartilhamento';
+  updateMediaNotice();
 }
+
+function updateMediaNotice() {
+  if (!mediaNotice || !remoteSharing) {
+    if (mediaNotice) mediaNotice.hidden = true;
+    return;
+  }
+  if (remoteVideo.videoWidth > 0 && remoteVideo.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+    mediaNotice.hidden = true;
+    return;
+  }
+  const states = [...peerConnections.values()].map(entry => entry.connection.connectionState);
+  const iceStates = [...peerConnections.values()].map(entry => entry.connection.iceConnectionState);
+  if (states.includes('failed') || iceStates.includes('failed')) {
+    mediaNotice.textContent = 'A sala conectou, mas a rede bloqueou o caminho do vídeo. Pode ser necessário liberar UDP ou usar uma rede com TURN.';
+  } else if (states.includes('connected')) {
+    mediaNotice.textContent = 'Canal de vídeo conectado; aguardando o primeiro quadro da tela.';
+  } else {
+    mediaNotice.textContent = 'Conectando o vídeo entre os computadores…';
+  }
+  mediaNotice.hidden = false;
+}
+
+remoteVideo.addEventListener('loadeddata', updateMediaNotice);
+remoteVideo.addEventListener('playing', updateMediaNotice);
 
 function sendSignal(to, signal) {
   if (signalSocket?.readyState === WebSocket.OPEN) {
@@ -150,13 +176,17 @@ async function createPeerConnection(remotePeerId) {
   connection.ontrack = event => {
     remoteStream = event.streams[0] || new MediaStream([event.track]);
     remoteVideo.srcObject = remoteStream;
+    remoteVideo.muted = true;
+    remoteVideo.play().catch(() => {});
     updateShareView();
   };
   connection.onconnectionstatechange = () => {
     if (connection.connectionState === 'failed') {
       toast('Não foi possível conectar os vídeos. Verifique a rede e o firewall.');
     }
+    updateMediaNotice();
   };
+  connection.oniceconnectionstatechange = updateMediaNotice;
   if (stream) await transceiver.sender.replaceTrack(stream.getVideoTracks()[0] || null);
   return entry;
 }
@@ -207,6 +237,10 @@ function onSignalMessage(message) {
     handlePeerSignal(message.from, message.signal).catch(() => toast('A negociação do vídeo falhou. Tente entrar novamente na sala.'));
   } else if (message.type === 'sharing-state') {
     remoteSharing = message.active;
+    if (remoteSharing) {
+      remoteVideo.muted = true;
+      remoteVideo.play().catch(() => {});
+    }
     updateShareView();
   }
 }
