@@ -1,10 +1,119 @@
 const { app, BrowserWindow, desktopCapturer, ipcMain, session } = require('electron');
 const { autoUpdater } = require('electron-updater');
+const { WebSocketServer, WebSocket } = require('ws');
+const os = require('node:os');
+const { randomUUID } = require('node:crypto');
 const path = require('node:path');
+const SIGNAL_PORT = 41910;
 let mainWindow;
 let sourcePickerWindow = null;
 let availableScreenSources = [];
 let resolveSourcePicker = null;
+let signalingServer = null;
+const signalingRooms = new Map();
+
+function sendSocketMessage(socket, message) {
+  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+}
+
+function removeSocketFromRoom(socket) {
+  const room = signalingRooms.get(socket.roomCode);
+  if (!room) return;
+  if (socket.isCreator) {
+    for (const peer of room) {
+      if (peer !== socket) {
+        sendSocketMessage(peer, { type: 'room-closed' });
+        peer.roomCode = null;
+        peer.close(1000, 'The host closed the room');
+      }
+    }
+    signalingRooms.delete(socket.roomCode);
+    socket.roomCode = null;
+    return;
+  }
+  room.delete(socket);
+  for (const peer of room) sendSocketMessage(peer, { type: 'peer-left', peerId: socket.peerId });
+  if (room.size === 0) signalingRooms.delete(socket.roomCode);
+  socket.roomCode = null;
+}
+
+function startSignalingServer() {
+  signalingServer = new WebSocketServer({ host: '0.0.0.0', port: SIGNAL_PORT, maxPayload: 256 * 1024 });
+  signalingServer.on('connection', socket => {
+    socket.peerId = randomUUID();
+    socket.roomCode = null;
+    socket.isCreator = false;
+    socket.isSharing = false;
+    socket.on('error', () => {});
+    socket.on('message', raw => {
+      let message;
+      try { message = JSON.parse(raw.toString()); } catch { return; }
+
+      if (message.type === 'create' || message.type === 'join') {
+        if (socket.roomCode || !/^[A-Z]{3}[0-9]{4}$/.test(message.roomCode || '')) {
+          sendSocketMessage(socket, { type: 'room-error', reason: 'invalid' });
+          return;
+        }
+        let room = signalingRooms.get(message.roomCode);
+        if (message.type === 'create') {
+          if (room) {
+            sendSocketMessage(socket, { type: 'room-error', reason: 'exists' });
+            return;
+          }
+          room = new Set();
+          signalingRooms.set(message.roomCode, room);
+          socket.isCreator = true;
+        } else if (!room) {
+          sendSocketMessage(socket, { type: 'room-error', reason: 'not-found' });
+          return;
+        }
+        if (room.size >= 2) {
+          sendSocketMessage(socket, { type: 'room-error', reason: 'full' });
+          return;
+        }
+
+        const peers = [...room].map(peer => peer.peerId);
+        socket.roomCode = message.roomCode;
+        room.add(socket);
+        sendSocketMessage(socket, { type: 'joined', peerId: socket.peerId, peers, sharingPeers: [...room].filter(peer => peer !== socket && peer.isSharing).map(peer => peer.peerId) });
+        for (const peer of room) {
+          if (peer !== socket) sendSocketMessage(peer, { type: 'peer-joined', peerId: socket.peerId });
+        }
+        return;
+      }
+
+      const room = signalingRooms.get(socket.roomCode);
+      if (!room) return;
+      if (message.type === 'signal' && typeof message.to === 'string' && message.signal && typeof message.signal === 'object') {
+        const target = [...room].find(peer => peer.peerId === message.to);
+        if (target) sendSocketMessage(target, { type: 'signal', from: socket.peerId, signal: message.signal });
+      } else if (message.type === 'sharing-state') {
+        socket.isSharing = Boolean(message.active);
+        for (const peer of room) {
+          if (peer !== socket) sendSocketMessage(peer, { type: 'sharing-state', peerId: socket.peerId, active: socket.isSharing });
+        }
+      } else if (message.type === 'leave') {
+        removeSocketFromRoom(socket);
+      }
+    });
+    socket.on('close', () => removeSocketFromRoom(socket));
+  });
+  signalingServer.on('error', error => {
+    if (error.code === 'EADDRINUSE') return;
+    console.error('Signaling server error:', error);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('enlace:network-event', { type: 'server-error', message: error.message });
+    }
+  });
+}
+
+function getNetworkAddresses() {
+  return Object.entries(os.networkInterfaces()).flatMap(([name, interfaces]) =>
+    (interfaces || [])
+      .filter(item => item.family === 'IPv4' && !item.internal)
+      .map(item => ({ name, address: item.address }))
+  );
+}
 
 async function addWindowsMissingFromCapture(capturedSources) {
   if (process.platform !== 'win32') return capturedSources;
@@ -118,6 +227,7 @@ function createWindow() {
 
 app.whenReady().then(() => {
   ipcMain.handle('enlace:version', () => app.getVersion());
+  ipcMain.handle('enlace:network-info', () => ({ port: SIGNAL_PORT, addresses: getNetworkAddresses() }));
   ipcMain.handle('enlace:screen-picker-sources', event => {
     if (event.sender !== sourcePickerWindow?.webContents) return [];
     return availableScreenSources.map(source => ({
@@ -184,6 +294,7 @@ app.whenReady().then(() => {
     }
   });
 
+  startSignalingServer();
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -193,3 +304,5 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
+
+app.on('before-quit', () => signalingServer?.close());

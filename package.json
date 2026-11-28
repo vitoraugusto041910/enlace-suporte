@@ -1,7 +1,7 @@
 {
   "name": "enlace-suporte",
-  "version": "0.3.4",
-  "description": "Protótipo desktop de salas para suporte e aulas online",
+  "version": "0.4.0",
+  "description": "Aplicativo desktop de compartilhamento de tela em rede local",
   "main": "main.js",
   "author": "Enlace",
   "repository": {
@@ -21,7 +21,8 @@
   },
   "dependencies": {
     "electron-updater": "^6.6.2",
-    "get-windows": "^10.0.0"
+    "get-windows": "^10.0.0",
+    "ws": "^8.23.1"
   },
   "build": {
     "appId": "br.enlace.suporte",

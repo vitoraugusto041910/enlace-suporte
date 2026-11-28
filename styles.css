@@ -66,3 +66,24 @@
 :root[data-theme="dark"] .share-control-button:hover{background:#293326}
 :root[data-theme="dark"] .stop-share-button{color:#e69c94}
 @media(max-width:760px){.share-controls{gap:4px}.share-control-button{padding:5px 6px;font-size:8px}}
+.server-input-wrap{display:flex;flex-direction:column;gap:4px;margin-top:8px;max-width:260px}
+.server-input-wrap input{height:33px;width:100%;border:1px solid var(--line);border-radius:5px;background:var(--paper);padding:0 10px;color:var(--ink);font:10px var(--mono)}
+.server-input-wrap input::placeholder{color:#a0a69e}
+.server-input-wrap small{font-size:9px;color:var(--muted);line-height:1.45}
+.room-network{grid-column:1/-1;border-top:1px solid var(--line);padding-top:9px;margin-top:4px;max-width:420px}
+.room-network[hidden]{display:none!important}
+.room-network>b{display:block;font:500 8px var(--mono);letter-spacing:.6px;color:#969c94;margin-bottom:5px}
+.room-network>div{font:10px var(--mono);line-height:1.7;overflow-wrap:anywhere}
+.room-network>div{display:flex;flex-wrap:wrap;gap:4px}
+.room-network .ip-chip{font:9px var(--mono)}
+.room-network small{display:block;color:var(--muted);font-size:9px;line-height:1.45;margin:4px 0}
+.room-network button{border:0;background:#f1f4ed;color:#687b52;border-radius:4px;padding:5px 8px;font:500 9px var(--sans);cursor:pointer}
+.video-grid{position:absolute;inset:0;display:grid;grid-template-columns:1fr;gap:3px;background:#1e211d}
+.video-grid[data-count="2"]{grid-template-columns:1fr 1fr}
+.video-grid[hidden]{display:none!important}
+.video-grid video{min-width:0;min-height:0}
+.remote-live-badge{left:auto;right:14px}
+:root[data-theme="dark"] .server-input-wrap input{background:#171c17;border-color:var(--line);color:var(--ink)}
+:root[data-theme="dark"] .room-network button{background:#293326;color:#c5dfa6}
+:root[data-theme="dark"] .room-network>div{color:#d5dcd2}
+@media(max-width:760px){.room-network{max-width:100%}.video-grid[data-count="2"]{grid-template-columns:1fr}.video-grid[data-count="2"] video{min-height:0}}

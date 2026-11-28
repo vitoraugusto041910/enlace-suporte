@@ -4,9 +4,19 @@ const roomList = document.querySelector('#roomList');
 const roomCodeInput = document.querySelector('#roomCode');
 const stage = document.querySelector('#screenStage');
 const screenVideo = document.querySelector('#screenVideo');
+const remoteVideo = document.querySelector('#remoteVideo');
+const videoGrid = document.querySelector('#videoGrid');
 const dialog = document.querySelector('#infoDialog');
 let activeRoom = null;
 let stream = null;
+let remoteStream = null;
+let remoteSharing = false;
+let signalSocket = null;
+let peerId = null;
+let roomPeers = new Set();
+let peerConnections = new Map();
+let roomIsHost = false;
+let networkInfo = { port: 41910, addresses: [] };
 let controlEnabled = false;
 let toastTimer;
 const rooms = [];
@@ -36,24 +46,60 @@ function renderRooms() {
 
 function showRoom(code, isHost) {
   activeRoom = code;
+  roomIsHost = isHost;
   homeView.classList.remove('active-view');
   roomView.classList.add('active-view');
   document.querySelector('#crumbCurrent').textContent = `Sala ${code}`;
   document.querySelector('#roomCodeDisplay').textContent = code;
   document.querySelector('#roomTitle').textContent = isHost ? 'Sala pronta.' : 'Você entrou na sala.';
-  const people = isHost
-    ? [{name:'Você', detail:'Anfitrião', initials:'V', bg:'#d9e8c5', fg:'#49662e', host:true}]
-    : [{name:'Você', detail:'Participante', initials:'V', bg:'#d9e8c5', fg:'#49662e'}, {name:'Anfitrião', detail:'Na sala', initials:'A', bg:'#e8e2d7', fg:'#816d52'}];
-  document.querySelector('#peopleList').innerHTML = people.map(person => `<div class="person-row"><div class="person-avatar" style="background:${person.bg};color:${person.fg}">${person.initials}</div><span class="person-info"><b>${person.name}</b><small>${person.detail}</small></span>${person.host?'<span class="host-label">VOCÊ</span>':''}</div>`).join('');
+  const networkPanel = document.querySelector('#roomNetwork');
+  networkPanel.hidden = !isHost;
+  renderServerAddresses();
+  renderParticipants();
+  updateShareView();
+}
+
+function renderServerAddresses() {
+  const container = document.querySelector('#roomServerAddresses');
+  const addresses = networkInfo.addresses.length ? networkInfo.addresses : [{ name: 'Somente este computador', address: '127.0.0.1' }];
+  container.replaceChildren(...addresses.map(item => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'ip-chip';
+    button.dataset.address = item.address;
+    button.textContent = `${item.name}: ${item.address}:${networkInfo.port}`;
+    button.title = 'Copiar este endereço';
+    return button;
+  }));
+}
+
+function renderParticipants() {
+  const people = [
+    { name: 'Você', detail: roomIsHost ? 'Anfitrião' : 'Participante', initials: 'V', host: roomIsHost },
+    ...[...roomPeers].map(() => ({ name: 'Convidado', detail: 'Conectado', initials: 'C', host: false }))
+  ];
+  document.querySelector('#peopleList').innerHTML = people.map(person => `<div class="person-row"><div class="person-avatar" style="background:${person.host ? '#d9e8c5' : '#e8e2d7'};color:${person.host ? '#49662e' : '#816d52'}">${person.initials}</div><span class="person-info"><b>${person.name}</b><small>${person.detail}</small></span>${person.host ? '<span class="host-label">VOCÊ</span>' : ''}</div>`).join('');
   document.querySelector('#peopleCount').textContent = people.length;
-  document.querySelector('#participantCount').textContent = `${people.length} participante${people.length>1?'s':''}`;
-  document.querySelector('#screenStatus').textContent = 'Aguardando compartilhamento';
-  resetShare();
+  document.querySelector('#participantCount').textContent = `${people.length} participante${people.length > 1 ? 's' : ''}`;
+  document.querySelector('#roomTitle').textContent = roomPeers.size ? 'Conexão estabelecida.' : roomIsHost ? 'Sala pronta.' : 'Você entrou na sala.';
 }
 
 function backHome() {
-  stopShare();
   activeRoom = null;
+  stopShare('Aguardando compartilhamento', false);
+  if (signalSocket) {
+    try { signalSocket.send(JSON.stringify({ type: 'leave' })); } catch {}
+    signalSocket.close();
+    signalSocket = null;
+  }
+  for (const peer of peerConnections.values()) peer.connection.close();
+  peerConnections.clear();
+  roomPeers.clear();
+  peerId = null;
+  remoteSharing = false;
+  remoteStream = null;
+  remoteVideo.srcObject = null;
+  updateShareView();
   controlEnabled = false;
   document.querySelector('#toggleControl').classList.remove('on');
   document.querySelector('#toggleControl').textContent = 'Ativar nesta sessão';
@@ -66,27 +112,186 @@ function resetShare() {
   stopShare('Aguardando compartilhamento');
 }
 
-function setShareState(isSharing, status) {
-  stage.querySelector('.stage-empty').hidden = isSharing;
-  screenVideo.hidden = !isSharing;
-  document.querySelector('#liveBadge').hidden = !isSharing;
-  document.querySelector('#shareControls').hidden = !isSharing;
-  document.querySelector('#screenStatus').textContent = status;
+function updateShareView() {
+  const localSharing = Boolean(stream?.getVideoTracks().some(track => track.readyState === 'live'));
+  const sharingCount = Number(localSharing) + Number(remoteSharing);
+  videoGrid.hidden = sharingCount === 0;
+  videoGrid.dataset.count = String(sharingCount);
+  screenVideo.hidden = !localSharing;
+  remoteVideo.hidden = !remoteSharing;
+  stage.querySelector('.stage-empty').hidden = sharingCount > 0;
+  document.querySelector('#liveBadge').hidden = !localSharing;
+  document.querySelector('#remoteLiveBadge').hidden = !remoteSharing;
+  document.querySelector('#shareControls').hidden = !localSharing;
+  document.querySelector('#screenStatus').textContent = localSharing && remoteSharing
+    ? 'Vocês estão compartilhando'
+    : localSharing ? 'Você está compartilhando'
+      : remoteSharing ? 'Outra pessoa está compartilhando'
+        : 'Aguardando compartilhamento';
 }
 
-function stopShare(status = 'Compartilhamento encerrado') {
+function sendSignal(to, signal) {
+  if (signalSocket?.readyState === WebSocket.OPEN) {
+    signalSocket.send(JSON.stringify({ type: 'signal', to, signal }));
+  }
+}
+
+async function createPeerConnection(remotePeerId) {
+  if (peerConnections.has(remotePeerId)) return peerConnections.get(remotePeerId);
+  const connection = new RTCPeerConnection({
+    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+  });
+  const transceiver = connection.addTransceiver('video', { direction: 'sendrecv' });
+  const entry = { connection, transceiver, pendingCandidates: [] };
+  peerConnections.set(remotePeerId, entry);
+  connection.onicecandidate = event => {
+    if (event.candidate) sendSignal(remotePeerId, { type: 'candidate', candidate: event.candidate });
+  };
+  connection.ontrack = event => {
+    remoteStream = event.streams[0] || new MediaStream([event.track]);
+    remoteVideo.srcObject = remoteStream;
+    updateShareView();
+  };
+  connection.onconnectionstatechange = () => {
+    if (connection.connectionState === 'failed') {
+      toast('Não foi possível conectar os vídeos. Verifique a rede e o firewall.');
+    }
+  };
+  if (stream) await transceiver.sender.replaceTrack(stream.getVideoTracks()[0] || null);
+  return entry;
+}
+
+async function startPeerNegotiation(remotePeerId) {
+  const entry = await createPeerConnection(remotePeerId);
+  const offer = await entry.connection.createOffer();
+  await entry.connection.setLocalDescription(offer);
+  sendSignal(remotePeerId, { type: 'description', description: entry.connection.localDescription });
+}
+
+async function handlePeerSignal(remotePeerId, signal) {
+  const entry = await createPeerConnection(remotePeerId);
+  const connection = entry.connection;
+  if (signal.type === 'description') {
+    await connection.setRemoteDescription(signal.description);
+    for (const candidate of entry.pendingCandidates.splice(0)) await connection.addIceCandidate(candidate);
+    if (signal.description.type === 'offer') {
+      const answer = await connection.createAnswer();
+      await connection.setLocalDescription(answer);
+      sendSignal(remotePeerId, { type: 'description', description: connection.localDescription });
+    }
+  } else if (signal.type === 'candidate') {
+    if (connection.remoteDescription) await connection.addIceCandidate(signal.candidate);
+    else entry.pendingCandidates.push(signal.candidate);
+  }
+}
+
+function onSignalMessage(message) {
+  if (message.type === 'room-closed') {
+    toast('O anfitrião encerrou a sala.');
+    backHome();
+  } else if (message.type === 'peer-joined') {
+    roomPeers.add(message.peerId);
+    renderParticipants();
+    if (peerId && peerId.localeCompare(message.peerId) < 0) startPeerNegotiation(message.peerId).catch(() => toast('Não foi possível iniciar a conexão de vídeo.'));
+  } else if (message.type === 'peer-left') {
+    roomPeers.delete(message.peerId);
+    const entry = peerConnections.get(message.peerId);
+    entry?.connection.close();
+    peerConnections.delete(message.peerId);
+    remoteSharing = false;
+    remoteStream = null;
+    remoteVideo.srcObject = null;
+    renderParticipants();
+    updateShareView();
+  } else if (message.type === 'signal') {
+    handlePeerSignal(message.from, message.signal).catch(() => toast('A negociação do vídeo falhou. Tente entrar novamente na sala.'));
+  } else if (message.type === 'sharing-state') {
+    remoteSharing = message.active;
+    updateShareView();
+  }
+}
+
+function connectToRoom(code, mode, address) {
+  if (signalSocket) backHome();
+  const enteredAddress = address.trim().replace(/^wss?:\/\//i, '').replace(/\/$/, '');
+  const hasPort = /:\d+$/.test(enteredAddress);
+  const url = `ws://${enteredAddress}${hasPort ? '' : `:${networkInfo.port}`}`;
+  let socket;
+  try { socket = new WebSocket(url); } catch { toast('Informe um endereço IP válido do anfitrião.'); return; }
+  signalSocket = socket;
+  let completed = false;
+  const timeout = setTimeout(() => {
+    if (!completed) {
+      completed = true;
+      socket.close();
+      signalSocket = null;
+      toast('Não consegui alcançar o anfitrião. Confira o IP e o firewall da rede.');
+    }
+  }, 8000);
+  socket.onopen = () => socket.send(JSON.stringify({ type: mode, roomCode: code }));
+  socket.onmessage = event => {
+    let message;
+    try { message = JSON.parse(event.data); } catch { return; }
+    if (message.type === 'joined') {
+      if (completed) return;
+      completed = true;
+      clearTimeout(timeout);
+      peerId = message.peerId;
+      roomPeers = new Set(message.peers);
+      remoteSharing = Boolean(message.sharingPeers?.length);
+      if (!rooms.includes(code)) {
+        rooms.unshift(code);
+        renderRooms();
+      }
+      for (const remotePeerId of roomPeers) {
+        if (peerId.localeCompare(remotePeerId) < 0) startPeerNegotiation(remotePeerId).catch(() => toast('Não foi possível iniciar a conexão de vídeo.'));
+      }
+      showRoom(code, mode === 'create');
+      toast('Conectado à sala.');
+    } else if (message.type === 'room-error') {
+      if (!completed) {
+        completed = true;
+        clearTimeout(timeout);
+        socket.close();
+        signalSocket = null;
+        const errors = { 'not-found': 'Não encontrei essa sala nesse anfitrião.', exists: 'Esse código de sala já está em uso.', full: 'A sala já está cheia.', invalid: 'O código da sala é inválido.' };
+        toast(errors[message.reason] || 'Não foi possível entrar na sala.');
+      }
+    } else if (completed) onSignalMessage(message);
+  };
+  socket.onerror = () => {
+    if (!completed) {
+      completed = true;
+      clearTimeout(timeout);
+      signalSocket = null;
+      toast('Não consegui conectar ao IP informado. Confira o endereço e a rede.');
+    }
+  };
+  socket.onclose = () => {
+    clearTimeout(timeout);
+    if (signalSocket === socket) {
+      signalSocket = null;
+      if (activeRoom) toast('A conexão com a sala foi encerrada.');
+    }
+  };
+}
+
+function stopShare(status = 'Compartilhamento encerrado', notifyPeer = true) {
   const previousStream = stream;
   stream = null;
   if (previousStream) previousStream.getTracks().forEach(track => track.stop());
   screenVideo.srcObject = null;
-  setShareState(false, status);
+  if (notifyPeer && signalSocket?.readyState === WebSocket.OPEN) {
+    signalSocket.send(JSON.stringify({ type: 'sharing-state', active: false }));
+  }
+  for (const entry of peerConnections.values()) entry.transceiver.sender.replaceTrack(null).catch(() => {});
+  updateShareView();
+  if (status !== 'Aguardando compartilhamento') document.querySelector('#screenStatus').textContent = status;
 }
 
 document.querySelector('#createRoom').addEventListener('click', () => {
   const code = newCode();
-  rooms.unshift(code);
-  renderRooms();
-  showRoom(code, true);
+  connectToRoom(code, 'create', '127.0.0.1');
 });
 
 document.querySelector('#joinRoom').addEventListener('click', () => {
@@ -96,17 +301,41 @@ document.querySelector('#joinRoom').addEventListener('click', () => {
     roomCodeInput.focus();
     return;
   }
-  toast('Modo de demonstração: a sala existe apenas neste computador.');
-  showRoom(code, false);
+  const serverAddress = document.querySelector('#serverAddress').value.trim();
+  if (!serverAddress) {
+    toast('Informe o IP do anfitrião que aparece na sala dele.');
+    document.querySelector('#serverAddress').focus();
+    return;
+  }
+  connectToRoom(code, 'join', serverAddress);
 });
 roomCodeInput.addEventListener('keydown', event => { if(event.key === 'Enter') document.querySelector('#joinRoom').click(); });
 roomCodeInput.addEventListener('input', () => { roomCodeInput.value = roomCodeInput.value.toUpperCase().replace(/[^A-Z0-9]/g,''); });
+document.querySelector('#serverAddress').addEventListener('keydown', event => { if (event.key === 'Enter') document.querySelector('#joinRoom').click(); });
 
 document.querySelector('#copyCode').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(activeRoom); toast('Código copiado.'); }
   catch { toast(`Código da sala: ${activeRoom}`); }
 });
-document.querySelector('#inviteCopy').addEventListener('click', () => document.querySelector('#copyCode').click());
+document.querySelector('#copyServerAddress').addEventListener('click', async () => {
+  const address = networkInfo.addresses[0]?.address;
+  if (!address) return toast('Não encontrei um IP de rede neste computador.');
+  try { await navigator.clipboard.writeText(`${address}:${networkInfo.port}`); toast('Endereço do anfitrião copiado.'); }
+  catch { toast(`Endereço do anfitrião: ${address}:${networkInfo.port}`); }
+});
+document.querySelector('#roomServerAddresses').addEventListener('click', async event => {
+  const chip = event.target.closest('button[data-address]');
+  if (!chip) return;
+  const address = `${chip.dataset.address}:${networkInfo.port}`;
+  try { await navigator.clipboard.writeText(address); toast('Endereço copiado.'); }
+  catch { toast(address); }
+});
+document.querySelector('#inviteCopy').addEventListener('click', async () => {
+  const address = networkInfo.addresses[0]?.address;
+  const invite = `Código da sala: ${activeRoom}\nEndereço do anfitrião: ${address ? `${address}:${networkInfo.port}` : 'consulte o Enlace no computador anfitrião'}`;
+  try { await navigator.clipboard.writeText(invite); toast('Código e endereço copiados.'); }
+  catch { toast(invite.replace('\n', ' · ')); }
+});
 document.querySelector('#leaveRoom').addEventListener('click', backHome);
 document.querySelector('#clearRooms').addEventListener('click', () => { rooms.length = 0; renderRooms(); toast('Lista de salas limpa.'); });
 
@@ -126,12 +355,13 @@ async function chooseAndShareScreen() {
 
     stream = nextStream;
     screenVideo.srcObject = nextStream;
-    setShareState(true, 'Você está compartilhando');
+    await Promise.all([...peerConnections.values()].map(entry => entry.transceiver.sender.replaceTrack(videoTrack)));
+    if (signalSocket?.readyState === WebSocket.OPEN) {
+      signalSocket.send(JSON.stringify({ type: 'sharing-state', active: true }));
+    }
+    updateShareView();
     videoTrack.addEventListener('ended', () => {
-      if (stream !== nextStream) return;
-      stream = null;
-      screenVideo.srcObject = null;
-      setShareState(false, 'Compartilhamento encerrado');
+      if (stream === nextStream) stopShare('Compartilhamento encerrado');
     }, {once:true});
     if (previousStream) previousStream.getTracks().forEach(track => track.stop());
   } catch (error) {
@@ -239,3 +469,12 @@ themeButton.addEventListener('click', () => {
 });
 
 renderRooms();
+window.enlaceApp?.getNetworkInfo?.().then(info => {
+  if (info) networkInfo = info;
+  if (activeRoom && roomIsHost) {
+    renderServerAddresses();
+  }
+}).catch(() => {});
+window.enlaceApp?.onNetworkEvent?.(event => {
+  if (event.type === 'server-error') toast('O servidor local não conseguiu abrir a porta de rede. Reinicie o Enlace.');
+});
