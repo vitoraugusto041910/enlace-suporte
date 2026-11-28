@@ -185,7 +185,7 @@ function startSignalingServer() {
           sendSocketMessage(socket, { type: 'room-error', reason: 'not-found' });
           return;
         }
-        if (room.size >= 2) {
+        if (room.size >= 3) {
           sendSocketMessage(socket, { type: 'room-error', reason: 'full' });
           return;
         }
