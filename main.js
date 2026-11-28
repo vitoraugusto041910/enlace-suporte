@@ -1,16 +1,134 @@
-const { app, BrowserWindow, desktopCapturer, ipcMain, session } = require('electron');
+const { app, BrowserWindow, desktopCapturer, dialog, ipcMain, session } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const { WebSocketServer, WebSocket } = require('ws');
 const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 const SIGNAL_PORT = 41910;
 let mainWindow;
 let sourcePickerWindow = null;
 let availableScreenSources = [];
 let resolveSourcePicker = null;
 let signalingServer = null;
+let localScreenSharing = false;
+let controlPermissionGranted = false;
+let inputWorker = null;
+let inputWorkerReady = null;
+let remoteInputWindowStartedAt = 0;
+let remoteInputWindowCount = 0;
 const signalingRooms = new Map();
+
+const INPUT_WORKER_SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+$source = @'
+using System;
+using System.Runtime.InteropServices;
+public static class EnlaceRemoteInput {
+  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public UIntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public UIntPtr dwExtraInfo; }
+  [StructLayout(LayoutKind.Explicit)] struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public INPUTUNION U; }
+  [DllImport("user32.dll", SetLastError=true)] static extern uint SendInput(uint count, INPUT[] inputs, int size);
+  static void Send(INPUT input) { SendInput(1, new INPUT[] { input }, Marshal.SizeOf(typeof(INPUT))); }
+  public static void Move(int x, int y) { Send(new INPUT { type=0, U=new INPUTUNION { mi=new MOUSEINPUT { dx=x, dy=y, dwFlags=0x8001 } } }); }
+  public static void Mouse(uint flags, uint data) { Send(new INPUT { type=0, U=new INPUTUNION { mi=new MOUSEINPUT { mouseData=data, dwFlags=flags } } }); }
+  public static void Wheel(int delta) { Mouse(0x0800, unchecked((uint)delta)); }
+  public static void Key(ushort key, bool up) { Send(new INPUT { type=1, U=new INPUTUNION { ki=new KEYBDINPUT { wVk=key, dwFlags=up ? 0x0002u : 0u } } }); }
+}
+'@
+Add-Type -TypeDefinition $source
+$pressedKeys = [Collections.Generic.HashSet[int]]::new()
+$pressedButtons = [Collections.Generic.HashSet[string]]::new()
+[Console]::WriteLine('READY')
+while ($null -ne ($line = [Console]::ReadLine())) {
+  try {
+    $command = $line | ConvertFrom-Json
+    switch ($command.type) {
+      'move' { [EnlaceRemoteInput]::Move([int]$command.x, [int]$command.y) }
+      'buttonDown' {
+        $flags = @{left=0x0002; right=0x0008; middle=0x0020}[$command.button]
+        if ($null -ne $flags -and $pressedButtons.Add([string]$command.button)) { [EnlaceRemoteInput]::Mouse([uint32]$flags, 0) }
+      }
+      'buttonUp' {
+        $flags = @{left=0x0004; right=0x0010; middle=0x0040}[$command.button]
+        if ($null -ne $flags -and $pressedButtons.Remove([string]$command.button)) { [EnlaceRemoteInput]::Mouse([uint32]$flags, 0) }
+      }
+      'wheel' { [EnlaceRemoteInput]::Wheel([int]$command.delta) }
+      'keyDown' { $key=[int]$command.key; if ($key -gt 0 -and $key -lt 256 -and $key -ne 0x5B -and $key -ne 0x5C -and $pressedKeys.Add($key)) { [EnlaceRemoteInput]::Key([uint16]$key, $false) } }
+      'keyUp' { $key=[int]$command.key; if ($pressedKeys.Remove($key)) { [EnlaceRemoteInput]::Key([uint16]$key, $true) } }
+      'releaseAll' {
+        foreach ($key in @($pressedKeys)) { [EnlaceRemoteInput]::Key([uint16]$key, $true) }
+        $pressedKeys.Clear()
+        foreach ($button in @($pressedButtons)) { $flags=@{left=0x0004;right=0x0010;middle=0x0040}[$button]; [EnlaceRemoteInput]::Mouse([uint32]$flags, 0) }
+        $pressedButtons.Clear()
+      }
+    }
+  } catch { }
+}
+foreach ($key in @($pressedKeys)) { [EnlaceRemoteInput]::Key([uint16]$key, $true) }
+foreach ($button in @($pressedButtons)) { $flags=@{left=0x0004;right=0x0010;middle=0x0040}[$button]; [EnlaceRemoteInput]::Mouse([uint32]$flags, 0) }
+`;
+
+function sendInputWorkerCommand(command) {
+  if (!controlPermissionGranted || !inputWorker?.stdin.writable) return false;
+  try {
+    inputWorker.stdin.write(`${JSON.stringify(command)}\n`);
+    return true;
+  } catch { return false; }
+}
+
+function releaseRemoteInputs() {
+  try { if (inputWorker?.stdin.writable) inputWorker.stdin.write('{"type":"releaseAll"}\n'); } catch { }
+}
+
+function startInputWorker() {
+  if (process.platform !== 'win32') return Promise.reject(new Error('O controle remoto está disponível no Windows.'));
+  if (inputWorkerReady) return inputWorkerReady;
+  inputWorkerReady = new Promise((resolve, reject) => {
+    const encodedScript = Buffer.from(INPUT_WORKER_SCRIPT, 'utf16le').toString('base64');
+    const worker = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodedScript], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    inputWorker = worker;
+    worker.stdin.on('error', () => {});
+    let output = '';
+    let settled = false;
+    const timeout = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      if (inputWorker === worker) { inputWorkerReady = null; inputWorker = null; }
+      worker.kill();
+      reject(new Error('O serviço local de entrada não iniciou.'));
+    }, 10000);
+    worker.stdout.on('data', data => {
+      output += data.toString();
+      if (output.includes('READY') && !settled) { settled = true; clearTimeout(timeout); resolve(); }
+    });
+    worker.once('error', error => {
+      clearTimeout(timeout);
+      if (inputWorker === worker) { inputWorkerReady = null; inputWorker = null; }
+      if (!settled) { settled = true; reject(error); }
+    });
+    worker.once('exit', () => {
+      clearTimeout(timeout);
+      if (inputWorker !== worker) return;
+      inputWorkerReady = null;
+      inputWorker = null;
+      controlPermissionGranted = false;
+      if (!settled) { settled = true; reject(new Error('O serviço local de entrada foi encerrado.')); }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.setTitle('Enlace — suporte em tempo real');
+        mainWindow.webContents.send('enlace:control-event', { type: 'worker-stopped' });
+      }
+    });
+  });
+  return inputWorkerReady;
+}
+
+function revokeControlPermission() {
+  controlPermissionGranted = false;
+  releaseRemoteInputs();
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setTitle('Enlace — suporte em tempo real');
+}
 
 function sendSocketMessage(socket, message) {
   if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
@@ -223,11 +341,70 @@ function createWindow() {
   });
 
   mainWindow.loadFile(path.join(__dirname, 'index.html'));
+  mainWindow.webContents.on('render-process-gone', () => revokeControlPermission());
 }
 
 app.whenReady().then(() => {
   ipcMain.handle('enlace:version', () => app.getVersion());
   ipcMain.handle('enlace:network-info', () => ({ port: SIGNAL_PORT, addresses: getNetworkAddresses() }));
+  ipcMain.handle('enlace:set-screen-sharing', (event, active) => {
+    if (event.sender !== mainWindow?.webContents) return false;
+    localScreenSharing = Boolean(active);
+    if (!localScreenSharing) revokeControlPermission();
+    return true;
+  });
+  ipcMain.handle('enlace:request-control-consent', async event => {
+    if (event.sender !== mainWindow?.webContents || !localScreenSharing || process.platform !== 'win32') return false;
+    const result = await dialog.showMessageBox(mainWindow, {
+      type: 'question',
+      title: 'Pedido de controle remoto',
+      message: 'A pessoa conectada quer controlar o mouse e o teclado deste computador.',
+      detail: 'Se permitir, ela poderá controlar o computador inteiro: mover o mouse, clicar e digitar, inclusive em aplicativos fora da janela transmitida. Só aceite se você conhece e confia nessa pessoa. Você pode revogar a permissão no Enlace a qualquer momento.',
+      buttons: ['Permitir nesta sessão', 'Recusar'],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true
+    });
+    if (result.response !== 0 || !localScreenSharing) return false;
+    try {
+      await startInputWorker();
+      controlPermissionGranted = true;
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setTitle('Enlace — controle remoto ativo');
+      return true;
+    } catch (error) {
+      console.error('Could not start remote input worker:', error);
+      return false;
+    }
+  });
+  ipcMain.handle('enlace:revoke-control', event => {
+    if (event.sender !== mainWindow?.webContents) return false;
+    revokeControlPermission();
+    return true;
+  });
+  ipcMain.handle('enlace:remote-input', (event, input) => {
+    if (event.sender !== mainWindow?.webContents || !controlPermissionGranted || !input || typeof input !== 'object') return false;
+    const now = Date.now();
+    if (now - remoteInputWindowStartedAt >= 1000) {
+      remoteInputWindowStartedAt = now;
+      remoteInputWindowCount = 0;
+    }
+    if (++remoteInputWindowCount > 180) return false;
+    if (input.type === 'move' && Number.isFinite(input.x) && Number.isFinite(input.y)) {
+      const x = Math.round(Math.max(0, Math.min(1, input.x)) * 65535);
+      const y = Math.round(Math.max(0, Math.min(1, input.y)) * 65535);
+      return sendInputWorkerCommand({ type: 'move', x, y });
+    }
+    if (['keyDown', 'keyUp'].includes(input.type) && Number.isInteger(input.key) && input.key > 0 && input.key < 256 && input.key !== 0x5B && input.key !== 0x5C) {
+      return sendInputWorkerCommand({ type: input.type, key: input.key });
+    }
+    if (['buttonDown', 'buttonUp'].includes(input.type) && ['left', 'right', 'middle'].includes(input.button)) {
+      return sendInputWorkerCommand({ type: input.type, button: input.button });
+    }
+    if (input.type === 'wheel' && Number.isFinite(input.delta)) {
+      return sendInputWorkerCommand({ type: 'wheel', delta: Math.round(Math.max(-1200, Math.min(1200, input.delta))) });
+    }
+    return false;
+  });
   ipcMain.handle('enlace:screen-picker-sources', event => {
     if (event.sender !== sourcePickerWindow?.webContents) return [];
     return availableScreenSources.map(source => ({
@@ -305,4 +482,9 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
-app.on('before-quit', () => signalingServer?.close());
+app.on('before-quit', () => {
+  revokeControlPermission();
+  localScreenSharing = false;
+  if (inputWorker?.stdin.writable) inputWorker.stdin.end();
+  signalingServer?.close();
+});

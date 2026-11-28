@@ -28,3 +28,9 @@ npm.cmd run dist
 ```
 
 O instalador fica em `dist`. O atualizador consulta as GitHub Releases do repositório `vitoraugusto041910/enlace-suporte`. Para publicar uma versão, aumente `version` em `package.json`, envie o commit e crie uma tag `v` com o mesmo número. O workflow constrói o instalador e cria uma única Release com os metadados de atualização.
+
+## Controle remoto
+
+Durante uma transmissão, a outra pessoa pode solicitar controle. O Enlace mostra uma confirmação do Windows no computador compartilhado; só depois de aceitar o mouse e o teclado são liberados. O controle pode alcançar o computador inteiro, inclusive aplicativos que não aparecem na janela transmitida. Use apenas com alguém de confiança e revogue pelo painel da sala quando quiser.
+
+A permissão vale apenas enquanto a tela estiver sendo compartilhada e a sala conectada. O Windows bloqueia a interação com a tela de login e com avisos de segurança do sistema. Nesta versão, o controle remoto está disponível no Windows e usa a conexão WebRTC direta da sala.

@@ -26,7 +26,14 @@ let roomPeers = new Set();
 let peerConnections = new Map();
 let roomIsHost = false;
 let networkInfo = { port: 41910, addresses: [] };
-let controlEnabled = false;
+let controlGrantedByPeer = false;
+let controlGrantedToPeer = false;
+let controlRequestPending = false;
+let controlPromptOpen = false;
+let pressedRemoteKeys = new Set();
+let pressedRemoteButtons = new Set();
+let lastPointerSentAt = 0;
+let controlRequestTimer = null;
 let toastTimer;
 const rooms = [];
 
@@ -113,9 +120,7 @@ function backHome() {
   remoteFrameMode = false;
   stopFallbackFrames();
   updateShareView();
-  controlEnabled = false;
-  document.querySelector('#toggleControl').classList.remove('on');
-  document.querySelector('#toggleControl').textContent = 'Ativar nesta sessão';
+  resetControlState();
   roomView.classList.remove('active-view');
   homeView.classList.add('active-view');
   document.querySelector('#crumbCurrent').textContent = 'Visão geral';
@@ -143,6 +148,37 @@ function updateShareView() {
       : remoteSharing ? 'Outra pessoa está compartilhando'
         : 'Aguardando compartilhamento';
   updateMediaNotice();
+  updateControlView();
+}
+
+function updateControlView() {
+  const button = document.querySelector('#toggleControl');
+  const description = document.querySelector('#controlDescription');
+  if (!button || !description) return;
+  button.disabled = false;
+  button.classList.toggle('on', controlGrantedByPeer || controlGrantedToPeer);
+  if (controlGrantedByPeer) {
+    description.textContent = 'Você pode controlar o computador da outra pessoa. Clique na imagem para enviar mouse e teclado.';
+    button.textContent = 'Encerrar controle remoto';
+  } else if (controlGrantedToPeer) {
+    description.textContent = 'A pessoa conectada pode controlar este computador. Você pode interromper a permissão agora.';
+    button.textContent = 'Desativar controle remoto';
+  } else if (controlRequestPending) {
+    description.textContent = 'Pedido enviado. A outra pessoa precisa aprovar no computador que está compartilhando.';
+    button.textContent = 'Pedido enviado';
+    button.disabled = true;
+  } else if (remoteSharing) {
+    description.textContent = 'Solicite o controle do computador. A outra pessoa precisará aprovar.';
+    button.textContent = 'Solicitar controle';
+  } else if (stream) {
+    description.textContent = 'Sua tela está compartilhada. Um pedido de controle aparecerá para você aprovar.';
+    button.textContent = 'Aguardando pedido';
+    button.disabled = true;
+  } else {
+    description.textContent = 'O controle começa desligado. Quem compartilha precisa aprovar cada pedido.';
+    button.textContent = 'Compartilhe uma tela para começar';
+    button.disabled = true;
+  }
 }
 
 function updateMediaNotice() {
@@ -293,6 +329,88 @@ function attachFrameChannel(entry, channel) {
   channel.onclose = () => { if (entry.frameChannel === channel) entry.frameChannel = null; };
 }
 
+function sendControlMessage(payload) {
+  const channel = [...peerConnections.values()].find(entry => entry.controlChannel?.readyState === 'open')?.controlChannel;
+  if (!channel) return false;
+  channel.send(JSON.stringify(payload));
+  return true;
+}
+
+function resetControlState(notifyPeer = false) {
+  clearTimeout(controlRequestTimer);
+  if (notifyPeer) {
+    if (controlGrantedToPeer) sendControlMessage({ type: 'control:revoked' });
+    if (controlGrantedByPeer || controlRequestPending) sendControlMessage({ type: 'control:stop' });
+  }
+  if (controlGrantedToPeer) window.enlaceApp?.revokeControl?.().catch(() => {});
+  controlGrantedToPeer = false;
+  controlGrantedByPeer = false;
+  controlRequestPending = false;
+  controlPromptOpen = false;
+  pressedRemoteKeys.clear();
+  pressedRemoteButtons.clear();
+  updateControlView();
+}
+
+function attachControlChannel(entry, channel) {
+  entry.controlChannel = channel;
+  channel.onmessage = async event => {
+    if (typeof event.data !== 'string') return;
+    let message;
+    try { message = JSON.parse(event.data); } catch { return; }
+    if (message.type === 'control:request') {
+      if (!stream?.getVideoTracks().some(track => track.readyState === 'live') || controlPromptOpen || controlGrantedToPeer) {
+        if (controlGrantedToPeer) return;
+        if (channel.readyState === 'open') channel.send(JSON.stringify({ type: 'control:denied' }));
+        return;
+      }
+      controlPromptOpen = true;
+      const accepted = await window.enlaceApp?.requestControlConsent?.().catch(() => false);
+      controlPromptOpen = false;
+      if (accepted && stream?.getVideoTracks().some(track => track.readyState === 'live') && channel.readyState === 'open') {
+        controlGrantedToPeer = true;
+        channel.send(JSON.stringify({ type: 'control:granted' }));
+        toast('Controle remoto permitido. Use o botão desta sala para revogar.');
+      } else {
+        if (accepted) await window.enlaceApp?.revokeControl?.();
+        if (channel.readyState === 'open') channel.send(JSON.stringify({ type: 'control:denied' }));
+      }
+      updateControlView();
+    } else if (message.type === 'control:granted') {
+      controlRequestPending = false;
+      controlGrantedByPeer = true;
+      clearTimeout(controlRequestTimer);
+      toast('Pedido aprovado. Clique na tela compartilhada para controlar.');
+      updateControlView();
+    } else if (message.type === 'control:denied') {
+      controlRequestPending = false;
+      clearTimeout(controlRequestTimer);
+      toast('O pedido de controle foi recusado.');
+      updateControlView();
+    } else if (message.type === 'control:stop') {
+      controlGrantedByPeer = false;
+      if (controlGrantedToPeer) {
+        controlGrantedToPeer = false;
+        await window.enlaceApp?.revokeControl?.();
+        if (channel.readyState === 'open') channel.send(JSON.stringify({ type: 'control:revoked' }));
+      }
+      updateControlView();
+    } else if (message.type === 'control:revoked') {
+      controlGrantedByPeer = false;
+      controlRequestPending = false;
+      clearTimeout(controlRequestTimer);
+      toast('A pessoa encerrou a permissão de controle.');
+      updateControlView();
+    } else if (message.type === 'control:input' && controlGrantedToPeer && message.input) {
+      window.enlaceApp?.sendRemoteInput?.(message.input).catch(() => {});
+    }
+  };
+  channel.onclose = () => {
+    if (entry.controlChannel === channel) entry.controlChannel = null;
+    resetControlState();
+  };
+}
+
 function sendSignal(to, signal) {
   if (signalSocket?.readyState === WebSocket.OPEN) {
     signalSocket.send(JSON.stringify({ type: 'signal', to, signal }));
@@ -307,7 +425,10 @@ async function createPeerConnection(remotePeerId) {
   const transceiver = connection.addTransceiver('video', { direction: 'sendrecv' });
   const entry = { connection, transceiver, pendingCandidates: [] };
   peerConnections.set(remotePeerId, entry);
-  connection.ondatachannel = event => attachFrameChannel(entry, event.channel);
+  connection.ondatachannel = event => {
+    if (event.channel.label === 'screen-frame-fallback') attachFrameChannel(entry, event.channel);
+    else if (event.channel.label === 'remote-control') attachControlChannel(entry, event.channel);
+  };
   connection.onicecandidate = event => {
     if (event.candidate) sendSignal(remotePeerId, { type: 'candidate', candidate: event.candidate });
   };
@@ -334,6 +455,10 @@ async function startPeerNegotiation(remotePeerId) {
   if (!entry.frameChannel) {
     const channel = entry.connection.createDataChannel('screen-frame-fallback', { ordered: false, maxRetransmits: 1 });
     attachFrameChannel(entry, channel);
+  }
+  if (!entry.controlChannel) {
+    const channel = entry.connection.createDataChannel('remote-control');
+    attachControlChannel(entry, channel);
   }
   const offer = await entry.connection.createOffer();
   await entry.connection.setLocalDescription(offer);
@@ -378,6 +503,7 @@ function onSignalMessage(message) {
     remoteFrameMode = false;
     clearTimeout(fallbackRequestTimer);
     stopFallbackFrames();
+    resetControlState();
     renderParticipants();
     updateShareView();
   } else if (message.type === 'signal') {
@@ -395,6 +521,11 @@ function onSignalMessage(message) {
       remoteFrameMode = false;
       remoteCanvas.width = 0;
       remoteCanvas.height = 0;
+      controlGrantedByPeer = false;
+      controlRequestPending = false;
+      clearTimeout(controlRequestTimer);
+      pressedRemoteKeys.clear();
+      pressedRemoteButtons.clear();
     }
     updateShareView();
   }
@@ -468,6 +599,12 @@ function connectToRoom(code, mode, address) {
 
 function stopShare(status = 'Compartilhamento encerrado', notifyPeer = true) {
   const previousStream = stream;
+  if (controlGrantedToPeer) {
+    sendControlMessage({ type: 'control:revoked' });
+    controlGrantedToPeer = false;
+    window.enlaceApp?.revokeControl?.().catch(() => {});
+  }
+  window.enlaceApp?.setScreenSharing?.(false).catch(() => {});
   stream = null;
   stopFallbackFrames();
   if (previousStream) previousStream.getTracks().forEach(track => track.stop());
@@ -545,6 +682,7 @@ async function chooseAndShareScreen() {
     }
 
     stream = nextStream;
+    await window.enlaceApp?.setScreenSharing?.(true);
     screenVideo.srcObject = nextStream;
     await Promise.all([...peerConnections.values()].map(entry => entry.transceiver.sender.replaceTrack(videoTrack)));
     if (signalSocket?.readyState === WebSocket.OPEN) {
@@ -563,12 +701,141 @@ async function chooseAndShareScreen() {
 document.querySelector('#shareScreen').addEventListener('click', () => chooseAndShareScreen());
 document.querySelector('#switchScreen').addEventListener('click', () => chooseAndShareScreen());
 document.querySelector('#stopShare').addEventListener('click', () => stopShare());
-document.querySelector('#toggleControl').addEventListener('click', event => {
-  controlEnabled = !controlEnabled;
-  event.currentTarget.classList.toggle('on', controlEnabled);
-  event.currentTarget.textContent = controlEnabled ? 'Controle permitido nesta sessão' : 'Ativar nesta sessão';
-  toast(controlEnabled ? 'Demonstração: o controle remoto ainda não está conectado.' : 'Permissão de controle desligada.');
-});
+
+
+function keyCodeFromEvent(event) {
+  const code = event.code;
+  if (/^Key[A-Z]$/.test(code)) return code.charCodeAt(3);
+  if (/^Digit[0-9]$/.test(code)) return code.charCodeAt(5);
+  if (/^Numpad[0-9]$/.test(code)) return 0x60 + Number(code.at(-1));
+  if (/^F([1-9]|1[0-2])$/.test(code)) return 0x6F + Number(code.slice(1));
+  const keys = {
+    Enter:0x0D, Escape:0x1B, Backspace:0x08, Tab:0x09, Space:0x20,
+    ShiftLeft:0xA0, ShiftRight:0xA1, ControlLeft:0xA2, ControlRight:0xA3,
+    AltLeft:0xA4, AltRight:0xA5, ArrowLeft:0x25, ArrowUp:0x26, ArrowRight:0x27, ArrowDown:0x28,
+    Home:0x24, End:0x23, PageUp:0x21, PageDown:0x22, Insert:0x2D, Delete:0x2E,
+    CapsLock:0x14, Pause:0x13, PrintScreen:0x2C, NumLock:0x90, ScrollLock:0x91,
+    Semicolon:0xBA, Equal:0xBB, Comma:0xBC, Minus:0xBD, Period:0xBE, Slash:0xBF,
+    Backquote:0xC0, BracketLeft:0xDB, Backslash:0xDC, BracketRight:0xDD, Quote:0xDE,
+    NumpadMultiply:0x6A, NumpadAdd:0x6B, NumpadSubtract:0x6D, NumpadDecimal:0x6E, NumpadDivide:0x6F
+  };
+  return keys[code] || 0;
+}
+
+function sendRemoteInput(input) {
+  return controlGrantedByPeer && sendControlMessage({ type: 'control:input', input });
+}
+
+function remoteMediaCoordinates(event) {
+  const target = event.currentTarget;
+  const width = target === remoteCanvas ? remoteCanvas.width : remoteVideo.videoWidth;
+  const height = target === remoteCanvas ? remoteCanvas.height : remoteVideo.videoHeight;
+  if (!width || !height) return null;
+  const rect = target.getBoundingClientRect();
+  const scale = Math.min(rect.width / width, rect.height / height);
+  const drawnWidth = width * scale;
+  const drawnHeight = height * scale;
+  const left = rect.left + (rect.width - drawnWidth) / 2;
+  const top = rect.top + (rect.height - drawnHeight) / 2;
+  const x = (event.clientX - left) / drawnWidth;
+  const y = (event.clientY - top) / drawnHeight;
+  if (x < 0 || x > 1 || y < 0 || y > 1) return null;
+  return { x, y };
+}
+
+function bindRemoteControlSurface(surface) {
+  surface.addEventListener('pointermove', event => {
+    if (!controlGrantedByPeer || Date.now() - lastPointerSentAt < 25) return;
+    const position = remoteMediaCoordinates(event);
+    if (!position) return;
+    lastPointerSentAt = Date.now();
+    sendRemoteInput({ type: 'move', ...position });
+  });
+  surface.addEventListener('pointerdown', event => {
+    if (!controlGrantedByPeer) return;
+    const position = remoteMediaCoordinates(event);
+    if (!position) return;
+    const button = ['left', 'middle', 'right'][event.button];
+    if (!button) return;
+    event.preventDefault();
+    surface.focus({ preventScroll: true });
+    try { surface.setPointerCapture(event.pointerId); } catch {}
+    sendRemoteInput({ type: 'move', ...position });
+    pressedRemoteButtons.add(button);
+    sendRemoteInput({ type: 'buttonDown', button });
+  });
+  const releasePointer = event => {
+    if (!controlGrantedByPeer) return;
+    const button = ['left', 'middle', 'right'][event.button];
+    if (button && pressedRemoteButtons.delete(button)) sendRemoteInput({ type: 'buttonUp', button });
+  };
+  surface.addEventListener('pointerup', releasePointer);
+  surface.addEventListener('pointercancel', () => {
+    for (const button of pressedRemoteButtons) sendRemoteInput({ type: 'buttonUp', button });
+    pressedRemoteButtons.clear();
+  });
+  surface.addEventListener('contextmenu', event => { if (controlGrantedByPeer) event.preventDefault(); });
+  surface.addEventListener('wheel', event => {
+    if (!controlGrantedByPeer) return;
+    event.preventDefault();
+    sendRemoteInput({ type: 'wheel', delta: Math.round(-event.deltaY * 1.2) });
+  }, { passive: false });
+  surface.addEventListener('keydown', event => {
+    if (!controlGrantedByPeer) return;
+    const key = keyCodeFromEvent(event);
+    if (!key) return;
+    event.preventDefault();
+    if (event.repeat || pressedRemoteKeys.has(key)) return;
+    pressedRemoteKeys.add(key);
+    sendRemoteInput({ type: 'keyDown', key });
+  });
+  surface.addEventListener('keyup', event => {
+    if (!controlGrantedByPeer) return;
+    const key = keyCodeFromEvent(event);
+    if (!key) return;
+    event.preventDefault();
+    if (pressedRemoteKeys.delete(key)) sendRemoteInput({ type: 'keyUp', key });
+  });
+  surface.addEventListener('blur', () => {
+    for (const key of pressedRemoteKeys) sendRemoteInput({ type: 'keyUp', key });
+    for (const button of pressedRemoteButtons) sendRemoteInput({ type: 'buttonUp', button });
+    pressedRemoteKeys.clear();
+    pressedRemoteButtons.clear();
+  });
+}
+
+bindRemoteControlSurface(remoteVideo);
+bindRemoteControlSurface(remoteCanvas);
+
+function handleControlButton() {
+  if (controlGrantedByPeer) {
+    sendControlMessage({ type: 'control:stop' });
+    controlGrantedByPeer = false;
+    pressedRemoteKeys.clear();
+    pressedRemoteButtons.clear();
+    toast('Controle remoto encerrado.');
+  } else if (controlGrantedToPeer) {
+    sendControlMessage({ type: 'control:revoked' });
+    controlGrantedToPeer = false;
+    window.enlaceApp?.revokeControl?.().catch(() => {});
+    toast('Permissão de controle revogada.');
+  } else if (remoteSharing) {
+    if (sendControlMessage({ type: 'control:request' })) {
+      controlRequestPending = true;
+      controlRequestTimer = setTimeout(() => {
+        controlRequestPending = false;
+        updateControlView();
+        toast('O pedido de controle expirou. Tente novamente.');
+      }, 30000);
+      toast('Pedido enviado para aprovação.');
+    } else {
+      toast('O canal de controle ainda está conectando. Tente novamente.');
+    }
+  }
+  updateControlView();
+}
+
+document.querySelector('#toggleControl').addEventListener('click', handleControlButton);
 
 function openInfo() { dialog.showModal(); }
 document.querySelector('#helpButton').addEventListener('click', openInfo);
@@ -668,4 +935,13 @@ window.enlaceApp?.getNetworkInfo?.().then(info => {
 }).catch(() => {});
 window.enlaceApp?.onNetworkEvent?.(event => {
   if (event.type === 'server-error') toast('O servidor local não conseguiu abrir a porta de rede. Reinicie o Enlace.');
+});
+
+window.enlaceApp?.onControlEvent?.(event => {
+  if (event.type === 'worker-stopped') {
+    if (controlGrantedToPeer) sendControlMessage({ type: 'control:revoked' });
+    controlGrantedToPeer = false;
+    updateControlView();
+    toast('O controle remoto foi interrompido.');
+  }
 });
