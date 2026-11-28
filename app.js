@@ -208,7 +208,9 @@ function updateMediaNotice() {
     const fallbackMessages = {
       waiting: 'A captura de tela do computador remoto está iniciando…',
       missing: 'O outro computador anunciou a transmissão, mas não há uma captura de tela ativa.',
-      ready: 'A captura remota está ativa; aguardando os quadros da transmissão…'
+      ready: 'A captura remota está ativa; aguardando os quadros da transmissão…',
+      oversize: 'A imagem remota está muito grande; ajustando a qualidade para transmitir…',
+      encodeerror: 'O Windows não conseguiu preparar um quadro da captura remota.'
     };
     mediaNotice.textContent = fallbackMessages[fallbackSourceStatus] || 'Ainda sem quadros do computador remoto. Tentando recuperar a transmissão…';
   } else if (states.includes('connected')) {
@@ -281,17 +283,28 @@ function startFallbackFrames() {
     if (!channel || !sourceTrack || screenVideo.videoWidth <= 0 || screenVideo.videoHeight <= 0 || fallbackFrameBusy || channel.bufferedAmount > 250_000) return;
     fallbackFrameBusy = true;
     try {
-      const scale = Math.min(1, 800 / screenVideo.videoWidth, 450 / screenVideo.videoHeight);
       const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(screenVideo.videoWidth * scale));
-      canvas.height = Math.max(1, Math.round(screenVideo.videoHeight * scale));
-      canvas.getContext('2d').drawImage(screenVideo, 0, 0, canvas.width, canvas.height);
-      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.42));
-      if (!blob || blob.size > 300_000 || channel.readyState !== 'open') return;
+      let scale = Math.min(1, 800 / screenVideo.videoWidth, 450 / screenVideo.videoHeight);
+      let quality = 0.42;
+      let blob = null;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        canvas.width = Math.max(1, Math.round(screenVideo.videoWidth * scale));
+        canvas.height = Math.max(1, Math.round(screenVideo.videoHeight * scale));
+        canvas.getContext('2d').drawImage(screenVideo, 0, 0, canvas.width, canvas.height);
+        blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+        if (!blob) break;
+        if (blob.size <= 480_000) break;
+        if (quality > 0.16) quality = Math.max(0.16, quality * 0.72);
+        else { scale = Math.max(0.35, scale * 0.8); quality = 0.28; }
+      }
+      if (!blob || blob.size > 480_000 || channel.readyState !== 'open') {
+        if (channel.readyState === 'open') channel.send(blob ? 'fallback:oversize' : 'fallback:encodeerror');
+        return;
+      }
       const bytes = new Uint8Array(await blob.arrayBuffer());
       const chunkSize = 16_000;
       const totalChunks = Math.ceil(bytes.length / chunkSize);
-      if (!totalChunks || totalChunks > 20) return;
+      if (!totalChunks || totalChunks > 32) return;
       const frameId = ++fallbackFrameId;
       for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
         if (channel.readyState !== 'open') break;
@@ -316,7 +329,7 @@ function receiveFallbackPacket(entry, packet) {
   const frameId = view.getUint32(0);
   const chunkIndex = view.getUint16(4);
   const totalChunks = view.getUint16(6);
-  if (!totalChunks || totalChunks > 26 || chunkIndex >= totalChunks || frameId <= lastRenderedFrameId) return;
+  if (!totalChunks || totalChunks > 32 || chunkIndex >= totalChunks || frameId <= lastRenderedFrameId) return;
   const chunk = packet.slice(8);
   entry.incomingFrames ||= new Map();
   let frame = entry.incomingFrames.get(frameId);
@@ -329,7 +342,7 @@ function receiveFallbackPacket(entry, packet) {
   frame.chunks[chunkIndex] = chunk;
   frame.received++;
   frame.size += chunk.byteLength;
-  if (frame.size > 400_000) {
+  if (frame.size > 480_000) {
     entry.incomingFrames.delete(frameId);
     return;
   }
@@ -369,7 +382,7 @@ function attachFrameChannel(entry, channel) {
         channel.send(!hasTrack ? 'fallback:missing' : screenVideo.videoWidth <= 0 ? 'fallback:waiting' : 'fallback:ready');
         startFallbackFrames();
       } else if (event.data === 'fallback:stop') stopFallbackFrames();
-      else if (['fallback:waiting', 'fallback:missing', 'fallback:ready'].includes(event.data)) {
+      else if (['fallback:waiting', 'fallback:missing', 'fallback:ready', 'fallback:oversize', 'fallback:encodeerror'].includes(event.data)) {
         fallbackSourceStatus = event.data.slice('fallback:'.length);
         updateMediaNotice();
       }
