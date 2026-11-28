@@ -260,11 +260,17 @@ function updateMediaDiagnostics() {
   const output = document.querySelector('#mediaDiagnosticsOutput');
   if (!output) return;
   const localTrack = stream?.getVideoTracks().find(track => track.readyState === 'live');
+  const localAudioTrack = stream?.getAudioTracks().find(track => track.readyState === 'live');
+  const remoteAudioTracks = remoteStream?.getAudioTracks() || [];
+  const captureFps = localTrack?.getSettings?.().frameRate;
   const rtc = [...peerConnections.values()].map(entry => `${entry.peerId.slice(0, 8)}:${entry.connection.connectionState}/${entry.frameChannel?.readyState || 'sem-canal'}`).join('\n') || 'nenhum';
   output.textContent = [
     `Versao: ${document.querySelector('#appVersion')?.textContent || 'aplicativo'}`,
     `Papel: ${roomIsHost ? 'anfitriao' : 'convidado'} | Sala: ${activeRoom || 'fora da sala'}`,
     `Captura local: ${localTrack ? `${localTrack.readyState} ${screenVideo.videoWidth}x${screenVideo.videoHeight}` : 'desligada'}`,
+    `FPS da captura: ${captureFps || 'indisponivel'} (meta: 60)`,
+    `Audio local: ${localAudioTrack ? `${localAudioTrack.readyState} ${localAudioTrack.enabled ? 'ativo' : 'desativado'}` : 'sem faixa de audio'}`,
+    `Audio remoto: ${remoteAudioTracks.filter(track => track.readyState === 'live').length} faixa(s) ativa(s)`,
     `Compartilhando remoto: ${[...remoteSharingPeers].map(id => id.slice(0, 8)).join(', ') || 'nenhum'}`,
     `Socket da sala: ${signalSocket?.readyState === WebSocket.OPEN ? 'aberto' : 'fechado'}`,
     `Quadros codificados: ${mediaDiagnostics.encoded}`,
@@ -363,10 +369,11 @@ function scheduleFallbackRequest() {
 function startFallbackFrames() {
   if (fallbackFrameTimer) return;
   fallbackFrameTimer = setInterval(async () => {
-    const channels = [...peerConnections.values()].map(entry => entry.frameChannel).filter(channel => channel?.readyState === 'open');
-    const relayOpen = signalSocket?.readyState === WebSocket.OPEN && Boolean(peerId);
+    const fallbackEntries = [...peerConnections.values()].filter(entry => entry.fallbackRequested);
+    const channels = fallbackEntries.map(entry => entry.frameChannel).filter(channel => channel?.readyState === 'open');
+    const relayOpen = signalSocket?.readyState === WebSocket.OPEN && Boolean(peerId) && fallbackEntries.length > 0;
     const sourceTrack = stream?.getVideoTracks().find(track => track.readyState === 'live');
-    if ((!channels.length && !relayOpen) || !sourceTrack || screenVideo.videoWidth <= 0 || screenVideo.videoHeight <= 0 || fallbackFrameBusy || (channels.length && channels.every(channel => channel.bufferedAmount > 250_000) && !relayOpen)) return;
+    if (!fallbackEntries.length || (!channels.length && !relayOpen) || !sourceTrack || screenVideo.videoWidth <= 0 || screenVideo.videoHeight <= 0 || fallbackFrameBusy || (channels.length && channels.every(channel => channel.bufferedAmount > 250_000) && !relayOpen)) return;
     fallbackFrameBusy = true;
     try {
       const canvas = document.createElement('canvas');
@@ -517,11 +524,12 @@ function attachFrameChannel(entry, channel) {
   channel.onmessage = event => {
     if (typeof event.data === 'string') {
       if (event.data === 'fallback:start') {
+        entry.fallbackRequested = true;
         const hasTrack = stream?.getVideoTracks().some(track => track.readyState === 'live');
         channel.send(!hasTrack ? 'fallback:missing' : screenVideo.videoWidth <= 0 ? 'fallback:waiting' : 'fallback:ready');
         startFallbackFrames();
       } else if (event.data === 'fallback:stop') {
-        // A peer receiving direct video must not stop fallback frames for the other peers.
+        entry.fallbackRequested = false;
       }
       else if (['fallback:waiting', 'fallback:missing', 'fallback:ready', 'fallback:oversize', 'fallback:encodeerror', 'fallback:senderror', 'fallback:decodeerror'].includes(event.data)) {
         fallbackSourceStatus = event.data.slice('fallback:'.length);
@@ -622,12 +630,32 @@ function sendSignal(to, signal) {
   }
 }
 
+async function configureVideoSender(entry, track) {
+  const sender = entry.transceiver.sender;
+  await sender.replaceTrack(track);
+  if (!track) return;
+  try {
+    const parameters = sender.getParameters();
+    if (parameters.encodings?.length) {
+      parameters.encodings[0].maxFramerate = 60;
+      parameters.encodings[0].priority = 'high';
+    }
+    parameters.degradationPreference = 'maintain-framerate';
+    await sender.setParameters(parameters);
+  } catch (error) {
+    console.debug('Nao foi possivel priorizar 60 fps neste sender:', error);
+  }
+}
+
 async function createPeerConnection(remotePeerId) {
   if (peerConnections.has(remotePeerId)) return peerConnections.get(remotePeerId);
   const connection = new RTCPeerConnection({
     iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
   });
-  const transceiver = connection.addTransceiver('video', { direction: 'sendrecv' });
+  const transceiver = connection.addTransceiver('video', {
+    direction: 'sendrecv',
+    sendEncodings: [{ maxFramerate: 60, priority: 'high' }]
+  });
   const audioTransceiver = connection.addTransceiver('audio', { direction: 'sendrecv' });
   const entry = { peerId: remotePeerId, connection, transceiver, audioTransceiver, pendingCandidates: [], directVideoActive: false, lastRemoteFrameAt: 0, lastRenderedFrameId: 0 };
   peerConnections.set(remotePeerId, entry);
@@ -639,7 +667,11 @@ async function createPeerConnection(remotePeerId) {
     if (event.candidate) sendSignal(remotePeerId, { type: 'candidate', candidate: event.candidate });
   };
   connection.ontrack = event => {
-    remoteStream = event.streams[0] || new MediaStream([event.track]);
+    entry.remoteStream ||= new MediaStream();
+    for (const incomingTrack of [...event.streams.flatMap(mediaStream => mediaStream.getTracks()), event.track]) {
+      if (!entry.remoteStream.getTracks().includes(incomingTrack)) entry.remoteStream.addTrack(incomingTrack);
+    }
+    remoteStream = entry.remoteStream;
     event.track.addEventListener('ended', updateRemoteAudioControl, { once: true });
     entry.remoteStream = remoteStream;
     remoteVideoEntry = entry;
@@ -661,7 +693,7 @@ async function createPeerConnection(remotePeerId) {
   };
   connection.oniceconnectionstatechange = updateMediaNotice;
   if (stream) {
-    await transceiver.sender.replaceTrack(stream.getVideoTracks()[0] || null);
+    await configureVideoSender(entry, stream.getVideoTracks()[0] || null);
     await audioTransceiver.sender.replaceTrack(stream.getAudioTracks()[0] || null);
   }
   return entry;
@@ -1053,7 +1085,12 @@ async function chooseAndShareScreen(askQuality = true) {
   const previousStream = stream;
   try {
     const highQuality = shareQuality === '1080p';
-    const nextStream = await navigator.mediaDevices.getDisplayMedia({video: highQuality ? {frameRate:20, width:{ideal:1920}, height:{ideal:1080}} : {frameRate:20}, audio:shareSystemAudio});
+    const videoConstraints = { frameRate: { ideal: 60, max: 60 } };
+    if (highQuality) {
+      videoConstraints.width = { ideal: 1920 };
+      videoConstraints.height = { ideal: 1080 };
+    }
+    const nextStream = await navigator.mediaDevices.getDisplayMedia({ video: videoConstraints, audio: shareSystemAudio });
     const videoTrack = nextStream.getVideoTracks()[0];
     if (!videoTrack) {
       nextStream.getTracks().forEach(track => track.stop());
@@ -1066,7 +1103,7 @@ async function chooseAndShareScreen(askQuality = true) {
     screenVideo.srcObject = nextStream;
     await screenVideo.play().catch(() => {});
     await Promise.all([...peerConnections.values()].map(async entry => {
-      await entry.transceiver.sender.replaceTrack(videoTrack);
+      await configureVideoSender(entry, videoTrack);
       await entry.audioTransceiver.sender.replaceTrack(audioTrack);
     }));
     if (shareSystemAudio && !audioTrack) toast('A tela será transmitida sem áudio: não foi possível capturar o som do sistema.');
