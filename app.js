@@ -23,6 +23,7 @@ let remoteDirectVideoActive = false;
 let fallbackRequestTimer = null;
 let fallbackFrameTimer = null;
 let shareQuality = 'standard';
+let shareSystemAudio = true;
 let fallbackFrameBusy = false;
 let fallbackFrameId = 0;
 let lastRemoteFrameAt = 0;
@@ -168,8 +169,27 @@ function updateShareView() {
       : remoteSharing ? 'Outra pessoa está compartilhando'
         : 'Aguardando compartilhamento';
   updateMediaNotice();
+  updateRemoteAudioControl();
   updateControlView();
 }
+
+function updateRemoteAudioControl() {
+  const button = document.querySelector('#toggleRemoteAudio');
+  const hasAudio = Boolean(remoteVideo.srcObject?.getAudioTracks().some(track => track.readyState === 'live'));
+  button.hidden = !hasAudio;
+  button.textContent = remoteVideo.muted ? '🔇 Ativar áudio' : '🔊 Silenciar áudio';
+}
+
+document.querySelector('#toggleRemoteAudio').addEventListener('click', async () => {
+  remoteVideo.muted = !remoteVideo.muted;
+  try {
+    await remoteVideo.play();
+  } catch {
+    remoteVideo.muted = true;
+    toast('Não foi possível reproduzir o áudio recebido.');
+  }
+  updateRemoteAudioControl();
+});
 
 function updateControlView() {
   const button = document.querySelector('#toggleControl');
@@ -608,7 +628,8 @@ async function createPeerConnection(remotePeerId) {
     iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
   });
   const transceiver = connection.addTransceiver('video', { direction: 'sendrecv' });
-  const entry = { peerId: remotePeerId, connection, transceiver, pendingCandidates: [], directVideoActive: false, lastRemoteFrameAt: 0, lastRenderedFrameId: 0 };
+  const audioTransceiver = connection.addTransceiver('audio', { direction: 'sendrecv' });
+  const entry = { peerId: remotePeerId, connection, transceiver, audioTransceiver, pendingCandidates: [], directVideoActive: false, lastRemoteFrameAt: 0, lastRenderedFrameId: 0 };
   peerConnections.set(remotePeerId, entry);
   connection.ondatachannel = event => {
     if (event.channel.label === 'screen-frame-fallback') attachFrameChannel(entry, event.channel);
@@ -619,11 +640,17 @@ async function createPeerConnection(remotePeerId) {
   };
   connection.ontrack = event => {
     remoteStream = event.streams[0] || new MediaStream([event.track]);
+    event.track.addEventListener('ended', updateRemoteAudioControl, { once: true });
     entry.remoteStream = remoteStream;
     remoteVideoEntry = entry;
     remoteVideo.srcObject = remoteStream;
-    remoteVideo.muted = true;
-    remoteVideo.play().catch(() => {});
+    remoteVideo.muted = !remoteStream.getAudioTracks().some(track => track.readyState === 'live');
+    remoteVideo.play().catch(() => {
+      if (remoteStream.getAudioTracks().some(track => track.readyState === 'live')) {
+        remoteVideo.muted = true;
+        updateRemoteAudioControl();
+      }
+    });
     updateShareView();
   };
   connection.onconnectionstatechange = () => {
@@ -633,7 +660,10 @@ async function createPeerConnection(remotePeerId) {
     updateMediaNotice();
   };
   connection.oniceconnectionstatechange = updateMediaNotice;
-  if (stream) await transceiver.sender.replaceTrack(stream.getVideoTracks()[0] || null);
+  if (stream) {
+    await transceiver.sender.replaceTrack(stream.getVideoTracks()[0] || null);
+    await audioTransceiver.sender.replaceTrack(stream.getAudioTracks()[0] || null);
+  }
   return entry;
 }
 
@@ -735,7 +765,7 @@ function onSignalMessage(message) {
         entry.relayActive = false;
         entry.lastRelayFrameAt = 0;
       }
-      remoteVideo.muted = true;
+      remoteVideo.muted = !remoteVideo.srcObject?.getAudioTracks().some(track => track.readyState === 'live');
       remoteVideo.play().catch(() => {});
       scheduleFallbackRequest();
     } else if (wasRemoteSharing && !remoteSharing) {
@@ -915,6 +945,7 @@ function stopShare(status = 'Compartilhamento encerrado', notifyPeer = true) {
     signalSocket.send(JSON.stringify({ type: 'sharing-state', active: false }));
   }
   for (const entry of peerConnections.values()) entry.transceiver.sender.replaceTrack(null).catch(() => {});
+  for (const entry of peerConnections.values()) entry.audioTransceiver.sender.replaceTrack(null).catch(() => {});
   updateShareView();
   if (status !== 'Aguardando compartilhamento') document.querySelector('#screenStatus').textContent = status;
 }
@@ -1000,8 +1031,8 @@ function selectShareQuality() {
     };
     const cancel = event => { event.preventDefault(); finish(null); };
     dialog.addEventListener('cancel', cancel, { once: true });
-    document.querySelector('#qualityStandard').onclick = () => finish('standard');
-    document.querySelector('#quality1080p').onclick = () => finish('1080p');
+    document.querySelector('#qualityStandard').onclick = () => finish({ quality: 'standard', includeAudio: document.querySelector('#includeSystemAudio').checked });
+    document.querySelector('#quality1080p').onclick = () => finish({ quality: '1080p', includeAudio: document.querySelector('#includeSystemAudio').checked });
     document.querySelector('#cancelShareQuality').onclick = () => finish(null);
     document.querySelector('#cancelShareQualityButton').onclick = () => finish(null);
     dialog.showModal();
@@ -1016,12 +1047,13 @@ async function chooseAndShareScreen(askQuality = true) {
   if (askQuality) {
     const selectedQuality = await selectShareQuality();
     if (!selectedQuality) return;
-    shareQuality = selectedQuality;
+    shareQuality = selectedQuality.quality;
+    shareSystemAudio = selectedQuality.includeAudio;
   }
   const previousStream = stream;
   try {
     const highQuality = shareQuality === '1080p';
-    const nextStream = await navigator.mediaDevices.getDisplayMedia({video: highQuality ? {frameRate:20, width:{ideal:1920}, height:{ideal:1080}} : {frameRate:20}, audio:false});
+    const nextStream = await navigator.mediaDevices.getDisplayMedia({video: highQuality ? {frameRate:20, width:{ideal:1920}, height:{ideal:1080}} : {frameRate:20}, audio:shareSystemAudio});
     const videoTrack = nextStream.getVideoTracks()[0];
     if (!videoTrack) {
       nextStream.getTracks().forEach(track => track.stop());
@@ -1029,10 +1061,15 @@ async function chooseAndShareScreen(askQuality = true) {
     }
 
     stream = nextStream;
+    const audioTrack = nextStream.getAudioTracks()[0] || null;
     await window.enlaceApp?.setScreenSharing?.(true);
     screenVideo.srcObject = nextStream;
     await screenVideo.play().catch(() => {});
-    await Promise.all([...peerConnections.values()].map(entry => entry.transceiver.sender.replaceTrack(videoTrack)));
+    await Promise.all([...peerConnections.values()].map(async entry => {
+      await entry.transceiver.sender.replaceTrack(videoTrack);
+      await entry.audioTransceiver.sender.replaceTrack(audioTrack);
+    }));
+    if (shareSystemAudio && !audioTrack) toast('A tela será transmitida sem áudio: não foi possível capturar o som do sistema.');
     startFallbackFrames();
     if (signalSocket?.readyState === WebSocket.OPEN) {
       signalSocket.send(JSON.stringify({ type: 'sharing-state', active: true, quality: shareQuality }));

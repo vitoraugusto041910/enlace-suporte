@@ -484,7 +484,7 @@ app.whenReady().then(() => {
     autoUpdater.quitAndInstall(true, true);
     return { status: 'installing' };
   });
-  session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback, _stream) => {
+  session.defaultSession.setDisplayMediaRequestHandler(async (request, callback, _stream) => {
     try {
       const capturedSources = await desktopCapturer.getSources({
         types: ['screen', 'window'],
@@ -493,7 +493,10 @@ app.whenReady().then(() => {
       });
       const sources = await addWindowsMissingFromCapture(capturedSources);
       const source = sources.length ? await chooseScreenSource(sources) : null;
-      callback(source ? { video: source } : {});
+      callback(source ? {
+        video: source,
+        ...(request.audioRequested && process.platform === 'win32' ? { audio: 'loopback' } : {})
+      } : {});
     } catch {
       callback({});
     }
