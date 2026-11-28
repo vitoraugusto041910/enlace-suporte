@@ -63,17 +63,23 @@ function backHome() {
 }
 
 function resetShare() {
-  stopShare();
-  stage.querySelector('.stage-empty').hidden = false;
-  screenVideo.hidden = true;
-  document.querySelector('#liveBadge').hidden = true;
+  stopShare('Aguardando compartilhamento');
 }
 
-function stopShare() {
-  if (stream) {
-    stream.getTracks().forEach(track => track.stop());
-    stream = null;
-  }
+function setShareState(isSharing, status) {
+  stage.querySelector('.stage-empty').hidden = isSharing;
+  screenVideo.hidden = !isSharing;
+  document.querySelector('#liveBadge').hidden = !isSharing;
+  document.querySelector('#shareControls').hidden = !isSharing;
+  document.querySelector('#screenStatus').textContent = status;
+}
+
+function stopShare(status = 'Compartilhamento encerrado') {
+  const previousStream = stream;
+  stream = null;
+  if (previousStream) previousStream.getTracks().forEach(track => track.stop());
+  screenVideo.srcObject = null;
+  setShareState(false, status);
 }
 
 document.querySelector('#createRoom').addEventListener('click', () => {
@@ -104,30 +110,38 @@ document.querySelector('#inviteCopy').addEventListener('click', () => document.q
 document.querySelector('#leaveRoom').addEventListener('click', backHome);
 document.querySelector('#clearRooms').addEventListener('click', () => { rooms.length = 0; renderRooms(); toast('Lista de salas limpa.'); });
 
-document.querySelector('#shareScreen').addEventListener('click', async () => {
+async function chooseAndShareScreen() {
   if (!navigator.mediaDevices?.getDisplayMedia) {
     toast('Compartilhamento de tela indisponível neste navegador.');
     return;
   }
+  const previousStream = stream;
   try {
-    stream = await navigator.mediaDevices.getDisplayMedia({video:{frameRate:20}, audio:false});
-    screenVideo.srcObject = stream;
-    stage.querySelector('.stage-empty').hidden = true;
-    screenVideo.hidden = false;
-    document.querySelector('#liveBadge').hidden = false;
-    document.querySelector('#screenStatus').textContent = 'Você está compartilhando';
-    stream.getVideoTracks()[0].addEventListener('ended', () => {
+    const nextStream = await navigator.mediaDevices.getDisplayMedia({video:{frameRate:20}, audio:false});
+    const videoTrack = nextStream.getVideoTracks()[0];
+    if (!videoTrack) {
+      nextStream.getTracks().forEach(track => track.stop());
+      return;
+    }
+
+    stream = nextStream;
+    screenVideo.srcObject = nextStream;
+    setShareState(true, 'Você está compartilhando');
+    videoTrack.addEventListener('ended', () => {
+      if (stream !== nextStream) return;
       stream = null;
-      screenVideo.hidden = true;
-      stage.querySelector('.stage-empty').hidden = false;
-      document.querySelector('#liveBadge').hidden = true;
-      document.querySelector('#screenStatus').textContent = 'Compartilhamento encerrado';
+      screenVideo.srcObject = null;
+      setShareState(false, 'Compartilhamento encerrado');
     }, {once:true});
+    if (previousStream) previousStream.getTracks().forEach(track => track.stop());
   } catch (error) {
     if (error.name !== 'NotAllowedError') toast('Não foi possível iniciar o compartilhamento.');
   }
-});
+}
 
+document.querySelector('#shareScreen').addEventListener('click', () => chooseAndShareScreen());
+document.querySelector('#switchScreen').addEventListener('click', () => chooseAndShareScreen());
+document.querySelector('#stopShare').addEventListener('click', () => stopShare());
 document.querySelector('#toggleControl').addEventListener('click', event => {
   controlEnabled = !controlEnabled;
   event.currentTarget.classList.toggle('on', controlEnabled);
