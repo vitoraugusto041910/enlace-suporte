@@ -346,6 +346,15 @@ function startFallbackFrames() {
           channel.send(packet);
         }
       }
+      if (signalSocket?.readyState === WebSocket.OPEN && peerId) {
+        const relayPacket = new ArrayBuffer(44 + bytes.length);
+        const relayBytes = new Uint8Array(relayPacket);
+        relayBytes.set([69, 78, 76, 49], 0);
+        for (let index = 0; index < 36; index++) relayBytes[4 + index] = peerId.charCodeAt(index);
+        new DataView(relayPacket).setUint32(40, frameId);
+        relayBytes.set(bytes, 44);
+        signalSocket.send(relayPacket);
+      }
     } catch (error) {
       console.error('Falha ao enviar quadro da tela:', error);
       try {
@@ -682,6 +691,26 @@ function onSignalMessage(message) {
   }
 }
 
+function receiveRelayedFrame(relayPacket) {
+  if (relayPacket.byteLength < 44) return;
+  const bytes = new Uint8Array(relayPacket);
+  if (bytes[0] !== 69 || bytes[1] !== 78 || bytes[2] !== 76 || bytes[3] !== 49) return;
+  const sourcePeerId = String.fromCharCode(...bytes.subarray(4, 40));
+  if (!remoteSharingPeers.has(sourcePeerId)) return;
+  const entry = peerConnections.get(sourcePeerId);
+  if (!entry) return;
+  const frameId = new DataView(relayPacket).getUint32(40);
+  const jpeg = bytes.subarray(44);
+  if (!jpeg.byteLength || jpeg.byteLength > 56_000) return;
+  const packet = new ArrayBuffer(8 + jpeg.byteLength);
+  const view = new DataView(packet);
+  view.setUint32(0, frameId);
+  view.setUint16(4, 0);
+  view.setUint16(6, 1);
+  new Uint8Array(packet, 8).set(jpeg);
+  receiveFallbackPacket(entry, packet);
+}
+
 function connectToRoom(code, mode, address) {
   if (signalSocket) backHome();
   const enteredAddress = address.trim().replace(/^wss?:\/\//i, '').replace(/\/$/, '');
@@ -690,6 +719,7 @@ function connectToRoom(code, mode, address) {
   let socket;
   try { socket = new WebSocket(url); } catch { toast('Informe um endereço IP válido do anfitrião.'); return; }
   signalSocket = socket;
+  socket.binaryType = 'arraybuffer';
   let completed = false;
   const timeout = setTimeout(() => {
     if (!completed) {
@@ -701,6 +731,10 @@ function connectToRoom(code, mode, address) {
   }, 8000);
   socket.onopen = () => socket.send(JSON.stringify({ type: mode, roomCode: code }));
   socket.onmessage = event => {
+    if (event.data instanceof ArrayBuffer) {
+      receiveRelayedFrame(event.data);
+      return;
+    }
     let message;
     try { message = JSON.parse(event.data); } catch { return; }
     if (message.type === 'joined') {

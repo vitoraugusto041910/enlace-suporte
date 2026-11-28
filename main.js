@@ -163,7 +163,18 @@ function startSignalingServer() {
     socket.isCreator = false;
     socket.isSharing = false;
     socket.on('error', () => {});
-    socket.on('message', raw => {
+    socket.on('message', (raw, isBinary) => {
+      const activeRoomSockets = signalingRooms.get(socket.roomCode);
+      if (isBinary) {
+        if (!activeRoomSockets || !socket.isSharing || raw.byteLength < 44 || raw.byteLength > 64 * 1024 ||
+          raw.toString('ascii', 0, 4) !== 'ENL1' || raw.toString('ascii', 4, 40) !== socket.peerId) return;
+        for (const peer of activeRoomSockets) {
+          if (peer !== socket && peer.readyState === WebSocket.OPEN && peer.bufferedAmount < 750_000) {
+            peer.send(raw, { binary: true });
+          }
+        }
+        return;
+      }
       let message;
       try { message = JSON.parse(raw.toString()); } catch { return; }
 
