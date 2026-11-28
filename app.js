@@ -238,6 +238,10 @@ remoteVideo.addEventListener('playing', () => {
 });
 
 function noteRemoteVideoFrame() {
+  if (remoteVideoEntry?.relayActive) {
+    if (Date.now() - remoteVideoEntry.lastRelayFrameAt < 2200) return;
+    remoteVideoEntry.relayActive = false;
+  }
   lastRemoteFrameAt = Date.now();
   if (remoteVideoEntry) {
     remoteVideoEntry.directVideoActive = true;
@@ -304,8 +308,9 @@ function startFallbackFrames() {
   if (fallbackFrameTimer) return;
   fallbackFrameTimer = setInterval(async () => {
     const channels = [...peerConnections.values()].map(entry => entry.frameChannel).filter(channel => channel?.readyState === 'open');
+    const relayOpen = signalSocket?.readyState === WebSocket.OPEN && Boolean(peerId);
     const sourceTrack = stream?.getVideoTracks().find(track => track.readyState === 'live');
-    if (!channels.length || !sourceTrack || screenVideo.videoWidth <= 0 || screenVideo.videoHeight <= 0 || fallbackFrameBusy || channels.every(channel => channel.bufferedAmount > 250_000)) return;
+    if ((!channels.length && !relayOpen) || !sourceTrack || screenVideo.videoWidth <= 0 || screenVideo.videoHeight <= 0 || fallbackFrameBusy || (channels.length && channels.every(channel => channel.bufferedAmount > 250_000) && !relayOpen)) return;
     fallbackFrameBusy = true;
     try {
       const canvas = document.createElement('canvas');
@@ -365,14 +370,14 @@ function startFallbackFrames() {
   }, 300);
 }
 
-function receiveFallbackPacket(entry, packet) {
+function receiveFallbackPacket(entry, packet, fromRoomRelay = false) {
   const view = new DataView(packet);
   const frameId = view.getUint32(0);
   const chunkIndex = view.getUint16(4);
   const totalChunks = view.getUint16(6);
   entry.lastRenderedFrameId ||= 0;
   if (!totalChunks || totalChunks > 32 || chunkIndex >= totalChunks || frameId <= entry.lastRenderedFrameId) return;
-  if (entry.directVideoActive && Date.now() - entry.lastRemoteFrameAt < 2200) return;
+  if (!fromRoomRelay && entry.directVideoActive && Date.now() - entry.lastRemoteFrameAt < 2200) return;
   const chunk = packet.slice(8);
   entry.incomingFrames ||= new Map();
   let frame = entry.incomingFrames.get(frameId);
@@ -404,6 +409,10 @@ function receiveFallbackPacket(entry, packet) {
     entry.lastRenderedFrameId = frameId;
     lastRemoteFrameAt = Date.now();
     entry.lastRemoteFrameAt = lastRemoteFrameAt;
+    if (fromRoomRelay) {
+      entry.relayActive = true;
+      entry.lastRelayFrameAt = lastRemoteFrameAt;
+    }
     fallbackRequestCount = 0;
     fallbackSourceStatus = 'unknown';
     remoteFrameMode = true;
@@ -662,6 +671,8 @@ function onSignalMessage(message) {
       if (entry) {
         entry.directVideoActive = false;
         entry.lastRemoteFrameAt = 0;
+        entry.relayActive = false;
+        entry.lastRelayFrameAt = 0;
       }
       remoteVideo.muted = true;
       remoteVideo.play().catch(() => {});
@@ -709,7 +720,7 @@ function receiveRelayedJpeg(sourcePeerId, frameId, jpeg) {
   view.setUint16(4, 0);
   view.setUint16(6, 1);
   new Uint8Array(packet, 8).set(jpeg);
-  receiveFallbackPacket(entry, packet);
+  receiveFallbackPacket(entry, packet, true);
 }
 
 function connectToRoom(code, mode, address) {
