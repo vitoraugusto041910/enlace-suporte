@@ -1,0 +1,27 @@
+name: Publicar versão do Enlace
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v4
+      - name: Preparar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Instalar dependências
+        run: npm ci
+      - name: Gerar e publicar instalador e metadados de atualização
+        run: npm run release
+        env:
+          GH_TOKEN: ${{ github.token }}

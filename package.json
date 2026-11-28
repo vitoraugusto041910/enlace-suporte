@@ -1,0 +1,55 @@
+{
+  "name": "enlace-suporte",
+  "version": "0.2.0",
+  "description": "Protótipo desktop de salas para suporte e aulas online",
+  "main": "main.js",
+  "author": "Enlace",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vitoraugusto041910/enlace-suporte.git"
+  },
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder --win nsis",
+    "release": "electron-builder --win nsis --publish always"
+  },
+  "devDependencies": {
+    "electron": "^41.0.0",
+    "electron-builder": "^26.0.12"
+  },
+  "dependencies": {
+    "electron-updater": "^6.6.2"
+  },
+  "build": {
+    "appId": "br.enlace.suporte",
+    "productName": "Enlace",
+    "files": [
+      "index.html",
+      "styles.css",
+      "app.js",
+      "main.js",
+      "preload.js"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": "nsis"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "vitoraugusto041910",
+      "repo": "enlace-suporte",
+      "releaseType": "release"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  }
+}

@@ -1,0 +1,7 @@
+node_modules/
+dist/
+enlace-suporte/
+.env
+.env.*
+*.pem
+*.key
