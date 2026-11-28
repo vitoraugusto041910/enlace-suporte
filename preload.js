@@ -9,5 +9,5 @@ contextBridge.exposeInMainWorld('enlaceApp', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('enlace:update-event', listener);
     return () => ipcRenderer.removeListener('enlace:update-event', listener);
-  }
+  },
 });

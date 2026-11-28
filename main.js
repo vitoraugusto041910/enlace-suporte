@@ -1,7 +1,53 @@
-const { app, BrowserWindow, desktopCapturer, dialog, ipcMain, session } = require('electron');
+const { app, BrowserWindow, desktopCapturer, ipcMain, session } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('node:path');
 let mainWindow;
+let sourcePickerWindow = null;
+let availableScreenSources = [];
+let resolveSourcePicker = null;
+
+function finishSourcePicker(source = null) {
+  const picker = sourcePickerWindow;
+  const resolve = resolveSourcePicker;
+  sourcePickerWindow = null;
+  availableScreenSources = [];
+  resolveSourcePicker = null;
+  if (picker && !picker.isDestroyed()) picker.close();
+  if (resolve) resolve(source);
+}
+
+function chooseScreenSource(sources) {
+  if (sourcePickerWindow) return Promise.resolve(null);
+  return new Promise(resolve => {
+    availableScreenSources = sources;
+    resolveSourcePicker = resolve;
+    const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+    sourcePickerWindow = new BrowserWindow({
+      width: 960,
+      height: 680,
+      minWidth: 680,
+      minHeight: 520,
+      title: 'Escolher o que compartilhar — Enlace',
+      backgroundColor: '#f5f6f2',
+      autoHideMenuBar: true,
+      parent,
+      modal: Boolean(parent),
+      show: false,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        preload: path.join(__dirname, 'screen-picker-preload.js')
+      }
+    });
+    const picker = sourcePickerWindow;
+    picker.once('ready-to-show', () => picker.show());
+    picker.on('closed', () => {
+      if (sourcePickerWindow === picker) finishSourcePicker(null);
+    });
+    picker.loadFile(path.join(__dirname, 'screen-picker.html'));
+  });
+}
 
 function sendUpdateEvent(type, data = {}) {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -31,6 +77,27 @@ function createWindow() {
 
 app.whenReady().then(() => {
   ipcMain.handle('enlace:version', () => app.getVersion());
+  ipcMain.handle('enlace:screen-picker-sources', event => {
+    if (event.sender !== sourcePickerWindow?.webContents) return [];
+    return availableScreenSources.map(source => ({
+      id: source.id,
+      name: source.name,
+      kind: source.id.startsWith('screen:') ? 'screen' : 'window',
+      thumbnail: source.thumbnail?.toDataURL() || ''
+    }));
+  });
+  ipcMain.handle('enlace:screen-picker-select', (event, sourceId) => {
+    if (event.sender !== sourcePickerWindow?.webContents) return false;
+    const source = availableScreenSources.find(item => item.id === sourceId);
+    if (!source) return false;
+    finishSourcePicker(source);
+    return true;
+  });
+  ipcMain.handle('enlace:screen-picker-cancel', event => {
+    if (event.sender !== sourcePickerWindow?.webContents) return false;
+    finishSourcePicker(null);
+    return true;
+  });
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.on('download-progress', progress => sendUpdateEvent('progress', { percent: Math.round(progress.percent) }));
@@ -60,24 +127,15 @@ app.whenReady().then(() => {
     autoUpdater.quitAndInstall();
     return { status: 'installing' };
   });
-  // Native Windows source picker for the screen share preview in the prototype.
   session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback, _stream) => {
     try {
-      const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
-      if (!sources.length) {
-        callback({});
-        return;
-      }
-      const choice = await dialog.showMessageBox({
-        type: 'question',
-        title: 'Escolha o que compartilhar',
-        message: 'Selecione uma tela ou janela para mostrar nesta demonstração.',
-        buttons: [...sources.map(source => source.name), 'Cancelar'],
-        cancelId: sources.length,
-        defaultId: 0,
-        noLink: true
+      const sources = await desktopCapturer.getSources({
+        types: ['screen', 'window'],
+        thumbnailSize: { width: 480, height: 270 },
+        fetchWindowIcons: true
       });
-      callback(choice.response < sources.length ? { video: sources[choice.response] } : {});
+      const source = sources.length ? await chooseScreenSource(sources) : null;
+      callback(source ? { video: source } : {});
     } catch {
       callback({});
     }

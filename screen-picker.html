@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Escolher o que compartilhar — Enlace</title>
+  <link rel="stylesheet" href="screen-picker.css" />
+</head>
+<body>
+  <main class="picker-shell">
+    <header class="picker-header">
+      <div class="picker-brand"><span class="brand-mark"><i></i><i></i><i></i></span>enlace<span class="brand-dot">.</span></div>
+      <div class="heading-copy"><h1>O que você quer compartilhar?</h1><p>Escolha uma tela inteira ou uma janela aberta.</p></div>
+      <span class="local-badge"><i></i> SÓ VOCÊ ESCOLHE</span>
+    </header>
+
+    <div class="picker-content" id="pickerContent">
+      <section class="source-section" id="screensSection" hidden>
+        <div class="section-title"><span class="section-icon">▣</span><div><h2>Telas</h2><p>Mostra tudo o que aparece no monitor selecionado.</p></div></div>
+        <div class="source-grid" id="screensGrid"></div>
+      </section>
+      <section class="source-section" id="windowsSection" hidden>
+        <div class="section-title"><span class="section-icon window-icon">▱</span><div><h2>Janelas abertas</h2><p>Compartilha apenas a janela escolhida.</p></div></div>
+        <div class="source-grid" id="windowsGrid"></div>
+      </section>
+      <div class="picker-empty" id="pickerEmpty" hidden><span>▣</span><b>Nenhuma tela ou janela encontrada</b><small>Abra uma janela e tente compartilhar novamente.</small></div>
+    </div>
+
+    <footer class="picker-footer">
+      <div class="selection-hint" id="selectionHint"><span>↵</span> Enter para compartilhar <span class="hint-divider">·</span> Esc para cancelar</div>
+      <div class="picker-actions"><button class="cancel-button" id="cancelButton">Cancelar</button><button class="share-button" id="shareButton" disabled><span>▣</span> Compartilhar</button></div>
+    </footer>
+  </main>
+  <script src="screen-picker.js"></script>
+</body>
+</html>

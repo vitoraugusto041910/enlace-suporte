@@ -25,6 +25,8 @@ Para lançar uma versão, aumente `version` em `package.json`, envie as mudança
 
 O botão de tema, ao lado de **Atualizar**, alterna entre modo claro e escuro. A escolha fica salva neste computador.
 
+Ao compartilhar a tela, o seletor próprio do Enlace mostra miniaturas de todos os monitores e janelas abertas. Selecione um cartão e clique em **Compartilhar**; Enter confirma a opção selecionada e Escape cancela.
+
 ## O que está demonstrado
 
 - Criar uma sala e gerar um código temporário.
