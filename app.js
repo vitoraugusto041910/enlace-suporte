@@ -213,7 +213,9 @@ function updateMediaNotice() {
       missing: 'O outro computador anunciou a transmissão, mas não há uma captura de tela ativa.',
       ready: 'A captura remota está ativa; aguardando os quadros da transmissão…',
       oversize: 'A imagem remota está muito grande; ajustando a qualidade para transmitir…',
-      encodeerror: 'O Windows não conseguiu preparar um quadro da captura remota.'
+      encodeerror: 'O Windows não conseguiu preparar um quadro da captura remota.',
+      senderror: 'O envio do quadro remoto falhou; tentando novamente em pacotes menores.',
+      decodeerror: 'O quadro chegou, mas n\u00e3o p\u00f4de ser exibido neste computador.'
     };
     mediaNotice.textContent = fallbackMessages[fallbackSourceStatus] || 'Ainda sem quadros do computador remoto. Tentando recuperar a transmissão…';
   } else if (states.includes('connected')) {
@@ -309,15 +311,29 @@ function startFallbackFrames() {
         return;
       }
       const bytes = new Uint8Array(await blob.arrayBuffer());
+      const chunkSize = 8_000;
+      const totalChunks = Math.ceil(bytes.length / chunkSize);
+      if (!totalChunks || totalChunks > 32) return;
       const frameId = ++fallbackFrameId;
-      const packet = new ArrayBuffer(8 + bytes.length);
-      const view = new DataView(packet);
-      view.setUint32(0, frameId);
-      view.setUint16(4, 0);
-      view.setUint16(6, 1);
-      new Uint8Array(packet, 8).set(bytes);
-      if (channel.readyState === 'open') channel.send(packet);
-    } catch {} finally {
+      for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+        if (channel.readyState !== 'open') break;
+        const start = chunkIndex * chunkSize;
+        const chunk = bytes.subarray(start, Math.min(start + chunkSize, bytes.length));
+        const packet = new ArrayBuffer(8 + chunk.length);
+        const view = new DataView(packet);
+        view.setUint32(0, frameId);
+        view.setUint16(4, chunkIndex);
+        view.setUint16(6, totalChunks);
+        new Uint8Array(packet, 8).set(chunk);
+        channel.send(packet);
+      }
+    } catch (error) {
+      console.error('Falha ao enviar quadro da tela:', error);
+      try {
+        const channel = [...peerConnections.values()].find(entry => entry.frameChannel?.readyState === 'open')?.frameChannel;
+        if (channel) channel.send('fallback:senderror');
+      } catch {}
+    } finally {
       fallbackFrameBusy = false;
     }
   }, 300);
@@ -366,7 +382,12 @@ function receiveFallbackPacket(entry, packet) {
     remoteFrameMode = true;
     updateShareView();
     scheduleFallbackRequest();
-  }).catch(() => {});
+  }).catch(error => {
+    console.error('Falha ao decodificar quadro remoto:', error);
+    if (entry.frameChannel?.readyState === 'open') {
+      try { entry.frameChannel.send('fallback:decodeerror'); } catch {}
+    }
+  });
 }
 
 function attachFrameChannel(entry, channel) {
@@ -384,7 +405,7 @@ function attachFrameChannel(entry, channel) {
         channel.send(!hasTrack ? 'fallback:missing' : screenVideo.videoWidth <= 0 ? 'fallback:waiting' : 'fallback:ready');
         startFallbackFrames();
       } else if (event.data === 'fallback:stop') stopFallbackFrames();
-      else if (['fallback:waiting', 'fallback:missing', 'fallback:ready', 'fallback:oversize', 'fallback:encodeerror'].includes(event.data)) {
+      else if (['fallback:waiting', 'fallback:missing', 'fallback:ready', 'fallback:oversize', 'fallback:encodeerror', 'fallback:senderror', 'fallback:decodeerror'].includes(event.data)) {
         fallbackSourceStatus = event.data.slice('fallback:'.length);
         updateMediaNotice();
       }
