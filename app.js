@@ -427,7 +427,7 @@ function receiveFallbackPacket(entry, packet, fromRoomRelay = false) {
     updateMediaDiagnostics();
     return;
   }
-  const chunk = packet.slice(8);
+  const chunk = new Uint8Array(packet, 8);
   entry.incomingFrames ||= new Map();
   let frame = entry.incomingFrames.get(frameId);
   if (!frame) {
@@ -447,7 +447,7 @@ function receiveFallbackPacket(entry, packet, fromRoomRelay = false) {
   if (frame.received !== totalChunks) return;
   const jpeg = new Uint8Array(frame.size);
   let offset = 0;
-  for (const part of frame.chunks) { jpeg.set(part, offset); offset += part.length; }
+  for (const part of frame.chunks) { jpeg.set(part, offset); offset += part.byteLength; }
   entry.incomingFrames.delete(frameId);
   createImageBitmap(new Blob([jpeg], { type: 'image/jpeg' })).then(bitmap => {
     if (!remoteSharingPeers.has(entry.peerId) || frameId <= entry.lastRenderedFrameId) { bitmap.close(); return; }
@@ -536,17 +536,6 @@ function attachControlChannel(entry, channel) {
     if (typeof event.data !== 'string') return;
     let message;
     try { message = JSON.parse(event.data); } catch { return; }
-    if (message.type === 'screen-frame-ack') {
-      if (message.accepted) {
-        mediaDiagnostics.serverAccepted++;
-        mediaDiagnostics.serverForwarded += message.forwarded || 0;
-        mediaDiagnostics.lastError = message.forwarded ? 'nenhum' : 'servidor aceitou, mas nao encaminhou a nenhum participante';
-      } else {
-        mediaDiagnostics.lastError = `servidor recusou quadro: ${message.reason || 'motivo desconhecido'}`;
-      }
-      updateMediaDiagnostics();
-      return;
-    }
     if (message.type === 'control:request') {
       if (!stream?.getVideoTracks().some(track => track.readyState === 'live') || controlPromptOpen || controlGrantedToPeer) {
         if (controlGrantedToPeer) return;
@@ -824,6 +813,17 @@ function connectToRoom(code, mode, address) {
     }
     let message;
     try { message = JSON.parse(event.data); } catch { return; }
+    if (message.type === 'screen-frame-ack') {
+      if (message.accepted) {
+        mediaDiagnostics.serverAccepted++;
+        mediaDiagnostics.serverForwarded += message.forwarded || 0;
+        mediaDiagnostics.lastError = message.forwarded ? 'nenhum' : 'servidor aceitou, mas nao encaminhou a nenhum participante';
+      } else {
+        mediaDiagnostics.lastError = `servidor recusou quadro: ${message.reason || 'motivo desconhecido'}`;
+      }
+      updateMediaDiagnostics();
+      return;
+    }
     if (message.type === 'screen-frame') {
       try {
         const binary = atob(message.data);

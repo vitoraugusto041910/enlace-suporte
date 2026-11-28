@@ -1,6 +1,6 @@
 {
   "name": "enlace-suporte",
-  "version": "0.6.8",
+  "version": "0.6.9",
   "description": "Aplicativo desktop de compartilhamento de tela em rede local",
   "main": "main.js",
   "author": "Enlace",
