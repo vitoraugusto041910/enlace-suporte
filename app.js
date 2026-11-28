@@ -8,6 +8,8 @@ const remoteVideo = document.querySelector('#remoteVideo');
 const remoteCanvas = document.querySelector('#remoteCanvas');
 const remoteCanvasContext = remoteCanvas.getContext('2d');
 const videoGrid = document.querySelector('#videoGrid');
+const stageFullscreenButton = document.querySelector('#toggleStageFullscreen');
+const stageFullscreenExitButton = document.querySelector('#exitStageFullscreen');
 const mediaNotice = document.querySelector('#mediaNotice');
 const dialog = document.querySelector('#infoDialog');
 let activeRoom = null;
@@ -147,6 +149,7 @@ function updateShareView() {
   const localSharing = Boolean(stream?.getVideoTracks().some(track => track.readyState === 'live'));
   const remoteSharerCount = remoteSharingPeers.size || Number(remoteSharing);
   const sharingCount = Number(localSharing) + remoteSharerCount;
+  stageFullscreenButton.hidden = sharingCount === 0;
   videoGrid.hidden = sharingCount === 0;
   videoGrid.dataset.count = String(sharingCount);
   screenVideo.hidden = !localSharing;
@@ -956,6 +959,27 @@ document.querySelector('#inviteCopy').addEventListener('click', async () => {
 });
 document.querySelector('#leaveRoom').addEventListener('click', backHome);
 document.querySelector('#clearRooms').addEventListener('click', () => { rooms.length = 0; renderRooms(); toast('Lista de salas limpa.'); });
+
+async function toggleStageFullscreen() {
+  try {
+    if (document.fullscreenElement === stage) await document.exitFullscreen();
+    else await stage.requestFullscreen({ navigationUI: 'hide' });
+  } catch (error) {
+    console.error('Nao foi possivel alternar tela cheia:', error);
+    toast('Nao foi possivel abrir a transmissao em tela cheia.');
+  }
+}
+
+stageFullscreenButton.addEventListener('click', toggleStageFullscreen);
+stageFullscreenExitButton.addEventListener('click', toggleStageFullscreen);
+document.addEventListener('fullscreenchange', () => {
+  const isFullscreen = document.fullscreenElement === stage;
+  stage.classList.toggle('is-fullscreen', isFullscreen);
+  stageFullscreenExitButton.hidden = !isFullscreen;
+  stageFullscreenButton.textContent = isFullscreen ? '⛶ Sair da tela cheia' : '⛶ Tela cheia';
+  stageFullscreenButton.title = isFullscreen ? 'Sair da tela cheia' : 'Expandir a transmissao';
+  stageFullscreenButton.setAttribute('aria-label', stageFullscreenButton.title);
+});
 
 async function chooseAndShareScreen() {
   if (!navigator.mediaDevices?.getDisplayMedia) {

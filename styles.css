@@ -96,3 +96,9 @@
 @media(max-width:760px){.room-network{max-width:100%}.video-grid[data-count="2"]{grid-template-columns:1fr}.video-grid[data-count="2"] video{min-height:0}}
 
 .diagnostic-output{max-height:42vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid var(--line);border-radius:6px;padding:12px;background:var(--paper);font:10px/1.65 var(--mono);color:var(--ink)}
+.screen-stage:fullscreen{width:100vw;height:100vh;min-height:100vh;max-height:none;border:0;border-radius:0;background:#080908;z-index:9999}
+.screen-stage:fullscreen .video-grid{inset:0}
+.screen-stage:fullscreen .live-badge{z-index:3}
+.fullscreen-exit{position:absolute;top:14px;right:14px;z-index:5;border:1px solid #ffffff55;border-radius:5px;padding:8px 11px;background:#121712cc;color:#fff;font:500 12px var(--sans);cursor:pointer;backdrop-filter:blur(6px)}
+.fullscreen-exit:hover{background:#283326e8}
+.fullscreen-exit[hidden]{display:none!important}
