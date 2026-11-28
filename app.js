@@ -149,7 +149,9 @@ function updateShareView() {
   stage.querySelector('.stage-empty').hidden = sharingCount > 0;
   document.querySelector('#liveBadge').hidden = !localSharing;
   document.querySelector('#remoteLiveBadge').hidden = !remoteSharing;
-  document.querySelector('#shareControls').hidden = !localSharing;
+  document.querySelector('#shareScreen').hidden = localSharing;
+  document.querySelector('#switchScreen').hidden = !localSharing;
+  document.querySelector('#stopShare').hidden = !localSharing;
   document.querySelector('#screenStatus').textContent = localSharing && remoteSharing
     ? 'Vocês estão compartilhando'
     : localSharing ? 'Você está compartilhando'
