@@ -292,39 +292,31 @@ function startFallbackFrames() {
     try {
       const canvas = document.createElement('canvas');
       let scale = Math.min(1, 800 / screenVideo.videoWidth, 450 / screenVideo.videoHeight);
-      let quality = 0.42;
+      let quality = 0.34;
       let blob = null;
-      for (let attempt = 0; attempt < 8; attempt++) {
+      for (let attempt = 0; attempt < 12; attempt++) {
         canvas.width = Math.max(1, Math.round(screenVideo.videoWidth * scale));
         canvas.height = Math.max(1, Math.round(screenVideo.videoHeight * scale));
         canvas.getContext('2d').drawImage(screenVideo, 0, 0, canvas.width, canvas.height);
         blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
         if (!blob) break;
-        if (blob.size <= 480_000) break;
-        if (quality > 0.16) quality = Math.max(0.16, quality * 0.72);
-        else { scale = Math.max(0.35, scale * 0.8); quality = 0.28; }
+        if (blob.size <= 56_000) break;
+        if (quality > 0.12) quality = Math.max(0.12, quality * 0.72);
+        else { scale = Math.max(0.2, scale * 0.75); quality = 0.24; }
       }
-      if (!blob || blob.size > 480_000 || channel.readyState !== 'open') {
+      if (!blob || blob.size > 56_000 || channel.readyState !== 'open') {
         if (channel.readyState === 'open') channel.send(blob ? 'fallback:oversize' : 'fallback:encodeerror');
         return;
       }
       const bytes = new Uint8Array(await blob.arrayBuffer());
-      const chunkSize = 16_000;
-      const totalChunks = Math.ceil(bytes.length / chunkSize);
-      if (!totalChunks || totalChunks > 32) return;
       const frameId = ++fallbackFrameId;
-      for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
-        if (channel.readyState !== 'open') break;
-        const start = chunkIndex * chunkSize;
-        const chunk = bytes.subarray(start, Math.min(start + chunkSize, bytes.length));
-        const packet = new ArrayBuffer(8 + chunk.length);
-        const view = new DataView(packet);
-        view.setUint32(0, frameId);
-        view.setUint16(4, chunkIndex);
-        view.setUint16(6, totalChunks);
-        new Uint8Array(packet, 8).set(chunk);
-        channel.send(packet);
-      }
+      const packet = new ArrayBuffer(8 + bytes.length);
+      const view = new DataView(packet);
+      view.setUint32(0, frameId);
+      view.setUint16(4, 0);
+      view.setUint16(6, 1);
+      new Uint8Array(packet, 8).set(bytes);
+      if (channel.readyState === 'open') channel.send(packet);
     } catch {} finally {
       fallbackFrameBusy = false;
     }
@@ -350,7 +342,7 @@ function receiveFallbackPacket(entry, packet) {
   frame.chunks[chunkIndex] = chunk;
   frame.received++;
   frame.size += chunk.byteLength;
-  if (frame.size > 480_000) {
+  if (frame.size > 56_000) {
     entry.incomingFrames.delete(frameId);
     return;
   }
