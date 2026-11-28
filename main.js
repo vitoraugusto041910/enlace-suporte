@@ -6,6 +6,47 @@ let sourcePickerWindow = null;
 let availableScreenSources = [];
 let resolveSourcePicker = null;
 
+async function addWindowsMissingFromCapture(capturedSources) {
+  if (process.platform !== 'win32') return capturedSources;
+
+  try {
+    const { openWindows } = await import('get-windows');
+    const windows = await openWindows();
+    const knownHandles = new Set(capturedSources
+      .map(source => /^window:([^:]+):/.exec(source.id)?.[1])
+      .filter(Boolean));
+    const iconCache = new Map();
+    const additionalSources = [];
+
+    for (const window of windows) {
+      const title = window.title?.trim();
+      const handle = String(window.id);
+      if (!title || !handle || knownHandles.has(handle) || window.owner?.processId === process.pid) continue;
+      knownHandles.add(handle);
+
+      let appIcon = null;
+      const executablePath = window.owner?.path;
+      if (executablePath) {
+        if (!iconCache.has(executablePath)) {
+          iconCache.set(executablePath, app.getFileIcon(executablePath, { size: 'large' }).catch(() => null));
+        }
+        appIcon = await iconCache.get(executablePath);
+      }
+
+      additionalSources.push({
+        id: `window:${handle}:0`,
+        name: title,
+        appIcon,
+        nativeWindowFallback: true
+      });
+    }
+
+    return [...capturedSources, ...additionalSources];
+  } catch {
+    return capturedSources;
+  }
+}
+
 function finishSourcePicker(source = null) {
   const picker = sourcePickerWindow;
   const resolve = resolveSourcePicker;
@@ -83,14 +124,15 @@ app.whenReady().then(() => {
       id: source.id,
       name: source.name,
       kind: source.id.startsWith('screen:') ? 'screen' : 'window',
-      thumbnail: source.thumbnail?.toDataURL() || ''
+      thumbnail: source.thumbnail?.toDataURL() || '',
+      appIcon: source.appIcon?.toDataURL() || ''
     }));
   });
   ipcMain.handle('enlace:screen-picker-select', (event, sourceId) => {
     if (event.sender !== sourcePickerWindow?.webContents) return false;
     const source = availableScreenSources.find(item => item.id === sourceId);
     if (!source) return false;
-    finishSourcePicker(source);
+    finishSourcePicker(source.nativeWindowFallback ? { id: source.id, name: source.name } : source);
     return true;
   });
   ipcMain.handle('enlace:screen-picker-cancel', event => {
@@ -129,11 +171,12 @@ app.whenReady().then(() => {
   });
   session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback, _stream) => {
     try {
-      const sources = await desktopCapturer.getSources({
+      const capturedSources = await desktopCapturer.getSources({
         types: ['screen', 'window'],
         thumbnailSize: { width: 480, height: 270 },
         fetchWindowIcons: true
       });
+      const sources = await addWindowsMissingFromCapture(capturedSources);
       const source = sources.length ? await chooseScreenSource(sources) : null;
       callback(source ? { video: source } : {});
     } catch {

@@ -1,6 +1,6 @@
 {
   "name": "enlace-suporte",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Protótipo desktop de salas para suporte e aulas online",
   "main": "main.js",
   "author": "Enlace",
@@ -21,11 +21,13 @@
     "electron-builder": "^26.0.12"
   },
   "dependencies": {
-    "electron-updater": "^6.6.2"
+    "electron-updater": "^6.6.2",
+    "get-windows": "^10.0.0"
   },
   "build": {
     "appId": "br.enlace.suporte",
     "productName": "Enlace",
+    "npmRebuild": false,
     "files": [
       "index.html",
       "styles.css",
@@ -55,5 +57,8 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true
     }
+  },
+  "allowScripts": {
+    "get-windows@10.0.0": true
   }
 }

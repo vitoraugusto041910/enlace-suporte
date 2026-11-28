@@ -35,11 +35,13 @@ function createSourceCard(source) {
 
   const preview = document.createElement('span');
   preview.className = 'source-preview';
-  if (source.thumbnail) {
+  const previewImage = source.thumbnail || source.appIcon;
+  if (previewImage) {
     const image = document.createElement('img');
-    image.src = source.thumbnail;
+    image.src = previewImage;
     image.alt = '';
     image.draggable = false;
+    if (!source.thumbnail) preview.classList.add('preview-placeholder', 'app-icon-preview');
     preview.append(image);
   } else {
     preview.classList.add('preview-placeholder');
@@ -116,7 +118,10 @@ document.addEventListener('keydown', event => {
     sourceButtons[next].focus();
     sourceButtons[next].click();
   }
-  if (event.key === 'Enter' && document.activeElement === document.body) shareSelected();
+  if (event.key === 'Enter' && document.activeElement?.classList.contains('source-card')) {
+    event.preventDefault();
+    shareSelected();
+  }
 });
 
 loadSources();
