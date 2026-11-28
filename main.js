@@ -124,7 +124,7 @@ app.whenReady().then(() => {
     }
   });
   ipcMain.handle('enlace:install-update', () => {
-    autoUpdater.quitAndInstall();
+    autoUpdater.quitAndInstall(true, true);
     return { status: 'installing' };
   });
   session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback, _stream) => {

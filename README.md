@@ -27,6 +27,8 @@ O botão de tema, ao lado de **Atualizar**, alterna entre modo claro e escuro. A
 
 Ao compartilhar a tela, o seletor próprio do Enlace mostra miniaturas de todos os monitores e janelas abertas. Selecione um cartão e clique em **Compartilhar**; Enter confirma a opção selecionada e Escape cancela.
 
+Ao concluir o download de uma atualização no Windows, **Reiniciar e atualizar** fecha o Enlace, executa a atualização em modo silencioso e abre o aplicativo novamente.
+
 ## O que está demonstrado
 
 - Criar uma sala e gerar um código temporário.
