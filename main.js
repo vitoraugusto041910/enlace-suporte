@@ -213,7 +213,14 @@ function startSignalingServer() {
 
       const room = signalingRooms.get(socket.roomCode);
       if (!room) return;
-      if (message.type === 'signal' && typeof message.to === 'string' && message.signal && typeof message.signal === 'object') {
+      if (message.type === 'screen-frame') {
+        if (!socket.isSharing || !Number.isInteger(message.frameId) || message.frameId < 0 ||
+          typeof message.data !== 'string' || message.data.length > 80_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(message.data)) return;
+        const relay = JSON.stringify({ type: 'screen-frame', peerId: socket.peerId, frameId: message.frameId, data: message.data });
+        for (const peer of room) {
+          if (peer !== socket && peer.readyState === WebSocket.OPEN && peer.bufferedAmount < 750_000) peer.send(relay);
+        }
+      } else if (message.type === 'signal' && typeof message.to === 'string' && message.signal && typeof message.signal === 'object') {
         const target = [...room].find(peer => peer.peerId === message.to);
         if (target) sendSocketMessage(target, { type: 'signal', from: socket.peerId, signal: message.signal });
       } else if (message.type === 'sharing-state') {

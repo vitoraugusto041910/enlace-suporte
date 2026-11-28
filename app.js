@@ -347,13 +347,11 @@ function startFallbackFrames() {
         }
       }
       if (signalSocket?.readyState === WebSocket.OPEN && peerId) {
-        const relayPacket = new ArrayBuffer(44 + bytes.length);
-        const relayBytes = new Uint8Array(relayPacket);
-        relayBytes.set([69, 78, 76, 49], 0);
-        for (let index = 0; index < 36; index++) relayBytes[4 + index] = peerId.charCodeAt(index);
-        new DataView(relayPacket).setUint32(40, frameId);
-        relayBytes.set(bytes, 44);
-        signalSocket.send(relayPacket);
+        let binary = '';
+        for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+          binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+        }
+        signalSocket.send(JSON.stringify({ type: 'screen-frame', frameId, data: btoa(binary) }));
       }
     } catch (error) {
       console.error('Falha ao enviar quadro da tela:', error);
@@ -696,12 +694,15 @@ function receiveRelayedFrame(relayPacket) {
   const bytes = new Uint8Array(relayPacket);
   if (bytes[0] !== 69 || bytes[1] !== 78 || bytes[2] !== 76 || bytes[3] !== 49) return;
   const sourcePeerId = String.fromCharCode(...bytes.subarray(4, 40));
-  if (!remoteSharingPeers.has(sourcePeerId)) return;
-  const entry = peerConnections.get(sourcePeerId);
-  if (!entry) return;
   const frameId = new DataView(relayPacket).getUint32(40);
   const jpeg = bytes.subarray(44);
-  if (!jpeg.byteLength || jpeg.byteLength > 56_000) return;
+  receiveRelayedJpeg(sourcePeerId, frameId, jpeg);
+}
+
+function receiveRelayedJpeg(sourcePeerId, frameId, jpeg) {
+  if (!remoteSharingPeers.has(sourcePeerId) || !jpeg.byteLength || jpeg.byteLength > 56_000) return;
+  const entry = peerConnections.get(sourcePeerId);
+  if (!entry) return;
   const packet = new ArrayBuffer(8 + jpeg.byteLength);
   const view = new DataView(packet);
   view.setUint32(0, frameId);
@@ -737,6 +738,17 @@ function connectToRoom(code, mode, address) {
     }
     let message;
     try { message = JSON.parse(event.data); } catch { return; }
+    if (message.type === 'screen-frame') {
+      try {
+        const binary = atob(message.data);
+        const jpeg = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index++) jpeg[index] = binary.charCodeAt(index);
+        receiveRelayedJpeg(message.peerId, message.frameId, jpeg);
+      } catch (error) {
+        console.error('Falha ao decodificar quadro retransmitido:', error);
+      }
+      return;
+    }
     if (message.type === 'joined') {
       if (completed) return;
       completed = true;
