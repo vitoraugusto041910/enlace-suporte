@@ -31,6 +31,7 @@ let remoteFrameMode = false;
 let remoteDirectVideoActive = false;
 let fallbackRequestTimer = null;
 let fallbackFrameTimer = null;
+let directVideoRecoveryTimer = null;
 let shareQuality = 'standard';
 let shareSystemAudio = true;
 let fallbackFrameBusy = false;
@@ -705,16 +706,14 @@ remoteVideo.addEventListener('playing', () => {
 });
 
 function noteRemoteVideoFrame() {
-  if (remoteVideoEntry?.relayActive) {
-    if (Date.now() - remoteVideoEntry.lastRelayFrameAt < 2200) return;
-    remoteVideoEntry.relayActive = false;
-  }
   const now = Date.now();
   const wasDirectVideoActive = remoteDirectVideoActive && now - lastRemoteFrameAt < 2200;
   lastRemoteFrameAt = now;
   if (remoteVideoEntry) {
     remoteVideoEntry.directVideoActive = true;
     remoteVideoEntry.lastRemoteFrameAt = lastRemoteFrameAt;
+    remoteVideoEntry.relayActive = false;
+    remoteVideoEntry.lastRelayFrameAt = 0;
   }
   if (!remoteDirectVideoActive) {
     remoteDirectVideoActive = true;
@@ -728,6 +727,42 @@ function noteRemoteVideoFrame() {
     updateMediaNotice();
     updateControlView();
   }
+}
+
+function watchForDirectVideoRecovery() {
+  if (directVideoRecoveryTimer) return;
+  directVideoRecoveryTimer = setInterval(async () => {
+    const entry = remoteVideoEntry;
+    if (!remoteSharing || !remoteFrameMode || !entry) {
+      clearInterval(directVideoRecoveryTimer);
+      directVideoRecoveryTimer = null;
+      return;
+    }
+    try {
+      const stats = await entry.connection.getStats();
+      const inbound = [...stats.values()].find(report => report.type === 'inbound-rtp' && (report.kind === 'video' || report.mediaType === 'video'));
+      if (!inbound || !Number.isFinite(inbound.framesDecoded)) return;
+      const currentFrames = inbound.framesDecoded;
+      const previousFrames = entry.lastRecoveryFramesDecoded;
+      entry.lastRecoveryFramesDecoded = currentFrames;
+      if (previousFrames === undefined || currentFrames <= previousFrames) return;
+
+      // The video element can be hidden behind the relay canvas, so its frame
+      // callback may stop firing. WebRTC stats still reveal when RTP recovers.
+      const now = Date.now();
+      entry.directVideoActive = true;
+      entry.lastRemoteFrameAt = now;
+      entry.relayActive = false;
+      entry.lastRelayFrameAt = 0;
+      lastRemoteFrameAt = now;
+      remoteDirectVideoActive = true;
+      remoteFrameMode = false;
+      sendFallbackCommand('fallback:stop');
+      updateShareView();
+    } catch (error) {
+      console.debug('Falha ao verificar recuperacao do video WebRTC:', error);
+    }
+  }, 900);
 }
 
 if (typeof remoteVideo.requestVideoFrameCallback === 'function') {
@@ -927,6 +962,7 @@ function receiveFallbackPacket(entry, packet, fromRoomRelay = false) {
       fallbackSourceStatus = 'unknown';
       remoteFrameMode = true;
       updateShareView();
+      watchForDirectVideoRecovery();
     } else {
       renderRemoteTiles();
     }
@@ -1333,6 +1369,9 @@ function receiveRelayedJpeg(sourcePeerId, frameId, jpeg, quality = 'standard') {
     updateMediaDiagnostics();
     return;
   }
+  // Stop stale fallback frames from switching the view back to the canvas
+  // after fresh WebRTC video has recovered.
+  if (entry.directVideoActive && Date.now() - entry.lastRemoteFrameAt < 2200) return;
   entry.remoteQuality = quality === '1080p' ? '1080p' : 'standard';
   const packet = new ArrayBuffer(8 + jpeg.byteLength);
   const view = new DataView(packet);

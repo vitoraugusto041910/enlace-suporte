@@ -1,4 +1,5 @@
 const { app, BrowserWindow, desktopCapturer, dialog, ipcMain, safeStorage, session } = require('electron');
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 const { autoUpdater } = require('electron-updater');
 const { WebSocketServer, WebSocket } = require('ws');
 const { isAuthorizedToKick, isValidSignalingMessage } = require('./signaling-protocol');
