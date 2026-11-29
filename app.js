@@ -613,7 +613,11 @@ function updateMediaDiagnostics() {
   const localAudioTrack = stream?.getAudioTracks().find(track => track.readyState === 'live');
   const remoteAudioTracks = remoteStream?.getAudioTracks() || [];
   const captureFps = localTrack?.getSettings?.().frameRate;
-  const rtc = [...peerConnections.values()].map(entry => `${entry.peerId.slice(0, 8)}:${entry.connection.connectionState}/${entry.frameChannel?.readyState || 'sem-canal'}`).join('\n') || 'nenhum';
+  const rtc = [...peerConnections.values()].map(entry => {
+    const videoSender = entry.transceiver.sender;
+    const audioSender = entry.audioTransceiver.sender;
+    return `${entry.peerId.slice(0, 8)}:${entry.connection.connectionState}/${entry.frameChannel?.readyState || 'sem-canal'} video=${videoSender.track?.readyState || 'sem-faixa'}:${entry.transceiver.currentDirection || entry.transceiver.direction} audio=${audioSender.track?.readyState || 'sem-faixa'}:${entry.audioTransceiver.currentDirection || entry.audioTransceiver.direction}`;
+  }).join('\n') || 'nenhum';
   output.textContent = [
     `Versao: ${document.querySelector('#appVersion')?.textContent || 'aplicativo'}`,
     `Papel: ${roomIsHost ? 'anfitriao' : 'convidado'} | Sala: ${activeRoom || 'fora da sala'}`,
@@ -1158,6 +1162,17 @@ async function replaceLocalTracks(entry, videoTrack, audioTrack) {
   return failures;
 }
 
+async function reattachLocalTracks(entry) {
+  if (!stream || entry.connection.signalingState !== 'stable') return;
+  const videoTrack = stream.getVideoTracks().find(track => track.readyState === 'live') || null;
+  const audioTrack = stream.getAudioTracks().find(track => track.readyState === 'live') || null;
+  const failures = await replaceLocalTracks(entry, videoTrack, audioTrack);
+  if (failures.length) {
+    mediaDiagnostics.lastError = `reattach sender ${entry.peerId.slice(0, 8)}: ${failures.map(failure => failure.mediaType).join(', ')}`;
+    updateMediaDiagnostics();
+  }
+}
+
 async function createPeerConnection(remotePeerId) {
   await networkInfoPromise;
   if (peerConnections.has(remotePeerId)) return peerConnections.get(remotePeerId);
@@ -1194,6 +1209,10 @@ async function createPeerConnection(remotePeerId) {
     updateShareView();
   };
   connection.onconnectionstatechange = () => {
+    if (connection.connectionState === 'connected') reattachLocalTracks(entry).catch(error => {
+      mediaDiagnostics.lastError = `reattach sender ${entry.peerId.slice(0, 8)}: ${error.message || error}`;
+      updateMediaDiagnostics();
+    });
     if (connection.connectionState === 'failed') {
       toast('Não foi possível conectar os vídeos. Verifique a rede e o firewall.');
     }
@@ -1235,6 +1254,7 @@ async function handlePeerSignal(remotePeerId, signal) {
       await connection.setLocalDescription(answer);
       sendSignal(remotePeerId, { type: 'description', description: connection.localDescription });
     }
+    await reattachLocalTracks(entry);
   } else if (signal.type === 'candidate') {
     if (connection.remoteDescription) await connection.addIceCandidate(signal.candidate);
     else entry.pendingCandidates.push(signal.candidate);

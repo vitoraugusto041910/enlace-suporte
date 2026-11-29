@@ -45,7 +45,7 @@ Para criar o instalador do Windows:
 npm.cmd run dist
 ```
 
-O instalador fica em `dist`. O atualizador consulta as GitHub Releases do repositório `vitoraugusto041910/enlace-suporte`. Para publicar uma versão, incremente o último número de `version` em `package.json` (por exemplo, `1.12.3` para `1.12.4`), atualize também o `package-lock.json`, envie o commit e crie uma tag `v` com o mesmo número. O workflow constrói o instalador e cria uma única Release com os metadados de atualização. Toda alteração publicada deve incrementar esse número final.
+O instalador fica em `dist`. O atualizador consulta as GitHub Releases do repositório `vitoraugusto041910/enlace-suporte`. Para publicar uma versão, incremente o último número de `version` em `package.json` (por exemplo, `1.12.4` para `1.12.5`), atualize também o `package-lock.json`, envie o commit e crie uma tag `v` com o mesmo número. O workflow constrói o instalador e cria uma única Release com os metadados de atualização. Toda alteração publicada deve incrementar esse número final.
 
 ## Controle remoto
 
