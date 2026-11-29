@@ -830,7 +830,11 @@ function startFallbackFrames() {
           mediaDiagnostics.rtcChunksSent++;
         }
       }
-      if (signalSocket?.readyState === WebSocket.OPEN && peerId) {
+      // The data channel is reliable. Sending every fallback frame through both
+      // transports duplicates frames and needlessly competes with live RTP.
+      // Use the room relay only when no healthy peer data channel can carry it.
+      const useRoomRelay = !channels.some(channel => channel.readyState === 'open' && channel.bufferedAmount <= 250_000);
+      if (useRoomRelay && signalSocket?.readyState === WebSocket.OPEN && peerId) {
         let binary = '';
         for (let offset = 0; offset < bytes.length; offset += 0x8000) {
           binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
@@ -1150,6 +1154,7 @@ async function createPeerConnection(remotePeerId) {
     if (selectedRemotePeerId === remotePeerId || (!selectedRemotePeerId && remoteSharingPeers.has(remotePeerId))) {
       selectRemotePeer(remotePeerId);
     }
+    updateRemoteAudioControl();
     updateShareView();
   };
   connection.onconnectionstatechange = () => {
