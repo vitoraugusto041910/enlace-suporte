@@ -1,6 +1,6 @@
 {
   "name": "enlace-suporte",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "description": "Aplicativo desktop de compartilhamento de tela em rede local",
   "main": "main.js",
   "author": "Enlace",
@@ -35,6 +35,7 @@
       "styles.css",
       "app.js",
       "media-stats.js",
+      "media-settings.js",
       "signaling-protocol.js",
       "ice-config.js",
       "main.js",

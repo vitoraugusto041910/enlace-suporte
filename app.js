@@ -7,6 +7,7 @@ const roomCodeInput = document.querySelector('#roomCode');
 const stage = document.querySelector('#screenStage');
 const screenVideo = document.querySelector('#screenVideo');
 const remoteVideo = document.querySelector('#remoteVideo');
+const remoteAudio = document.querySelector('#remoteAudio');
 const remoteCanvas = document.querySelector('#remoteCanvas');
 const remoteCanvasContext = remoteCanvas.getContext('2d');
 const videoGrid = document.querySelector('#videoGrid');
@@ -15,6 +16,7 @@ const stageFullscreenExitButton = document.querySelector('#exitStageFullscreen')
 const mediaNotice = document.querySelector('#mediaNotice');
 const dialog = document.querySelector('#infoDialog');
 const mediaStats = globalThis.EnlaceMediaStats;
+const mediaSettings = globalThis.EnlaceMediaSettings;
 let activeRoom = null;
 let roomHostPeerId = null;
 let signalUsesTls = false;
@@ -398,7 +400,9 @@ function selectRemotePeer(id) {
   remoteVideoEntry = entry;
   remoteStream = entry.remoteStream || null;
   remoteVideo.srcObject = remoteStream;
-  remoteVideo.muted = !remoteStream?.getAudioTracks().some(track => track.readyState === 'live');
+  remoteVideo.muted = true;
+  remoteAudio.srcObject = remoteStream;
+  remoteAudio.muted = !remoteStream?.getAudioTracks().some(track => track.readyState === 'live');
   remoteFrameMode = Boolean(entry.relayActive && Date.now() - entry.lastRelayFrameAt < 2200);
   lastRemoteFrameAt = entry.lastRemoteFrameAt || 0;
   remoteDirectVideoActive = Boolean(entry.directVideoActive && Date.now() - entry.lastRemoteFrameAt < 2200);
@@ -409,6 +413,10 @@ function selectRemotePeer(id) {
     remoteCanvas.height = 0;
   }
   remoteVideo.play().catch(() => {});
+  remoteAudio.play().catch(() => {
+    remoteAudio.muted = true;
+    updateRemoteAudioControl();
+  });
   renderRemoteShareSelector();
   updateShareView();
   scheduleFallbackRequest();
@@ -426,6 +434,8 @@ function ensureSelectedRemotePeer() {
     remoteVideoEntry = null;
     remoteStream = null;
     remoteVideo.srcObject = null;
+    remoteAudio.srcObject = null;
+    remoteAudio.muted = true;
     remoteCanvas.width = 0;
     remoteCanvas.height = 0;
     remoteFrameMode = false;
@@ -454,6 +464,8 @@ function backHome() {
   remoteStream = null;
   remoteVideoEntry = null;
   remoteVideo.srcObject = null;
+  remoteAudio.srcObject = null;
+  remoteAudio.muted = true;
   remoteCanvas.width = 0;
   remoteCanvas.height = 0;
   remoteFrameMode = false;
@@ -512,17 +524,17 @@ function updateShareView() {
 
 function updateRemoteAudioControl() {
   const button = document.querySelector('#toggleRemoteAudio');
-  const hasAudio = Boolean(remoteVideo.srcObject?.getAudioTracks().some(track => track.readyState === 'live'));
+  const hasAudio = Boolean(remoteAudio.srcObject?.getAudioTracks().some(track => track.readyState === 'live'));
   button.hidden = !hasAudio;
-  button.textContent = remoteVideo.muted ? '🔇 Ativar áudio' : '🔊 Silenciar áudio';
+  button.textContent = remoteAudio.muted ? '🔇 Ativar áudio' : '🔊 Silenciar áudio';
 }
 
 document.querySelector('#toggleRemoteAudio').addEventListener('click', async () => {
-  remoteVideo.muted = !remoteVideo.muted;
+  remoteAudio.muted = !remoteAudio.muted;
   try {
-    await remoteVideo.play();
+    await remoteAudio.play();
   } catch {
-    remoteVideo.muted = true;
+    remoteAudio.muted = true;
     toast('Não foi possível reproduzir o áudio recebido.');
   }
   updateRemoteAudioControl();
@@ -605,9 +617,9 @@ function updateMediaDiagnostics() {
     `Versao: ${document.querySelector('#appVersion')?.textContent || 'aplicativo'}`,
     `Papel: ${roomIsHost ? 'anfitriao' : 'convidado'} | Sala: ${activeRoom || 'fora da sala'}`,
     `Captura local: ${localTrack ? `${localTrack.readyState} ${screenVideo.videoWidth}x${screenVideo.videoHeight}` : 'desligada'}`,
-    `FPS da captura: ${captureFps || 'indisponivel'} (meta: 60)`,
+    `FPS da captura: ${captureFps || 'indisponivel'} (meta: ${mediaSettings.getScreenShareSettings(shareQuality).maxFramerate})`,
     `Audio local: ${localAudioTrack ? `${localAudioTrack.readyState} ${localAudioTrack.enabled ? 'ativo' : 'desativado'}` : 'sem faixa de audio'}`,
-    `Audio remoto: ${remoteAudioTracks.filter(track => track.readyState === 'live').length} faixa(s) ativa(s)`,
+    `Audio remoto: ${remoteAudioTracks.filter(track => track.readyState === 'live').length} faixa(s) ativa(s) | reproducao: ${remoteAudio.muted ? 'silenciada' : remoteAudio.paused ? 'pausada' : 'ativa'}`,
     `Compartilhando remoto: ${[...remoteSharingPeers].map(id => id.slice(0, 8)).join(', ') || 'nenhum'}`,
     `Socket da sala: ${signalSocket?.readyState === WebSocket.OPEN ? 'aberto' : 'fechado'}`,
     `Quadros codificados: ${mediaDiagnostics.encoded}`,
@@ -765,6 +777,7 @@ function scheduleFallbackRequest() {
 
 function startFallbackFrames() {
   if (fallbackFrameTimer) return;
+  const settings = mediaSettings.getScreenShareSettings(shareQuality);
   fallbackFrameTimer = setInterval(async () => {
     const fallbackEntries = [...peerConnections.values()].filter(entry => entry.fallbackRequested);
     const channels = fallbackEntries.map(entry => entry.frameChannel).filter(channel => channel?.readyState === 'open');
@@ -775,7 +788,7 @@ function startFallbackFrames() {
     try {
       const canvas = document.createElement('canvas');
       const highQuality = shareQuality === '1080p';
-      const maxBytes = highQuality ? 350_000 : 56_000;
+      const maxBytes = settings.maxFrameBytes;
       let scale = highQuality ? Math.min(1, 1920 / screenVideo.videoWidth, 1080 / screenVideo.videoHeight) : Math.min(1, 800 / screenVideo.videoWidth, 450 / screenVideo.videoHeight);
       let quality = highQuality ? 0.72 : 0.34;
       let blob = null;
@@ -837,7 +850,7 @@ function startFallbackFrames() {
     } finally {
       fallbackFrameBusy = false;
     }
-  }, shareQuality === '1080p' ? 500 : 300);
+  }, settings.fallbackInterval);
 }
 
 function receiveFallbackPacket(entry, packet, fromRoomRelay = false) {
@@ -1072,17 +1085,37 @@ async function configureVideoSender(entry, track) {
   const sender = entry.transceiver.sender;
   await sender.replaceTrack(track);
   if (!track) return;
+  const settings = mediaSettings.getScreenShareSettings(shareQuality);
   try {
     const parameters = sender.getParameters();
     if (parameters.encodings?.length) {
-      parameters.encodings[0].maxFramerate = 60;
+      parameters.encodings[0].maxFramerate = settings.maxFramerate;
+      parameters.encodings[0].maxBitrate = settings.maxBitrate;
       parameters.encodings[0].priority = 'high';
     }
-    parameters.degradationPreference = 'maintain-framerate';
+    parameters.degradationPreference = 'maintain-resolution';
     await sender.setParameters(parameters);
   } catch (error) {
-    console.debug('Nao foi possivel priorizar 60 fps neste sender:', error);
+    console.debug('Nao foi possivel aplicar o perfil de qualidade neste sender:', error);
   }
+}
+
+async function replaceLocalTracks(entry, videoTrack, audioTrack) {
+  const failures = [];
+  for (const [mediaType, replace] of [
+    ['vídeo', () => configureVideoSender(entry, videoTrack)],
+    ['áudio', () => entry.audioTransceiver.sender.replaceTrack(audioTrack)]
+  ]) {
+    try {
+      await replace();
+    } catch (error) {
+      console.error(`Falha ao enviar ${mediaType} para ${entry.peerId.slice(0, 8)}:`, error);
+      mediaDiagnostics.lastError = `${mediaType} sender ${entry.peerId.slice(0, 8)}: ${error.message || error}`;
+      failures.push({ peerId: entry.peerId, mediaType });
+    }
+  }
+  if (failures.length) updateMediaDiagnostics();
+  return failures;
 }
 
 async function createPeerConnection(remotePeerId) {
@@ -1093,7 +1126,7 @@ async function createPeerConnection(remotePeerId) {
   });
   const transceiver = connection.addTransceiver('video', {
     direction: 'sendrecv',
-    sendEncodings: [{ maxFramerate: 60, priority: 'high' }]
+    sendEncodings: [{ maxFramerate: 30, priority: 'high' }]
   });
   const audioTransceiver = connection.addTransceiver('audio', { direction: 'sendrecv' });
   const entry = { peerId: remotePeerId, connection, transceiver, audioTransceiver, pendingCandidates: [], directVideoActive: false, lastRemoteFrameAt: 0, lastRenderedFrameId: 0 };
@@ -1112,14 +1145,10 @@ async function createPeerConnection(remotePeerId) {
       if (!entry.remoteStream.getTracks().includes(incomingTrack)) entry.remoteStream.addTrack(incomingTrack);
     }
     event.track.addEventListener('ended', updateRemoteAudioControl, { once: true });
+    event.track.addEventListener('mute', updateRemoteAudioControl);
+    event.track.addEventListener('unmute', updateRemoteAudioControl);
     if (selectedRemotePeerId === remotePeerId || (!selectedRemotePeerId && remoteSharingPeers.has(remotePeerId))) {
       selectRemotePeer(remotePeerId);
-      remoteVideo.play().catch(() => {
-        if (remoteVideo.srcObject?.getAudioTracks().some(track => track.readyState === 'live')) {
-          remoteVideo.muted = true;
-          updateRemoteAudioControl();
-        }
-      });
     }
     updateShareView();
   };
@@ -1131,8 +1160,10 @@ async function createPeerConnection(remotePeerId) {
   };
   connection.oniceconnectionstatechange = updateMediaNotice;
   if (stream) {
-    await configureVideoSender(entry, stream.getVideoTracks()[0] || null);
-    await audioTransceiver.sender.replaceTrack(stream.getAudioTracks()[0] || null);
+    const failures = await replaceLocalTracks(entry, stream.getVideoTracks()[0] || null, stream.getAudioTracks()[0] || null);
+    if (failures.length) {
+      toast(`Não foi possível enviar ${failures.map(failure => failure.mediaType).join(' e ')} para ${remotePeerId.slice(0, 8)}.`);
+    }
   }
   return entry;
 }
@@ -1556,28 +1587,28 @@ async function chooseAndShareScreen(askQuality = true) {
   }
   const previousStream = stream;
   try {
-    const highQuality = shareQuality === '1080p';
-    const videoConstraints = { frameRate: { ideal: 60, max: 60 } };
-    if (highQuality) {
-      videoConstraints.width = { ideal: 1920 };
-      videoConstraints.height = { ideal: 1080 };
-    }
-    const nextStream = await navigator.mediaDevices.getDisplayMedia({ video: videoConstraints, audio: shareSystemAudio });
+    const settings = mediaSettings.getScreenShareSettings(shareQuality);
+    const nextStream = await navigator.mediaDevices.getDisplayMedia({ video: settings.video, audio: shareSystemAudio });
     const videoTrack = nextStream.getVideoTracks()[0];
     if (!videoTrack) {
       nextStream.getTracks().forEach(track => track.stop());
       return;
     }
 
+    videoTrack.contentHint = 'detail';
     stream = nextStream;
     const audioTrack = nextStream.getAudioTracks()[0] || null;
     await window.enlaceApp?.setScreenSharing?.(true);
     screenVideo.srcObject = nextStream;
     await screenVideo.play().catch(() => {});
-    await Promise.all([...peerConnections.values()].map(async entry => {
-      await configureVideoSender(entry, videoTrack);
-      await entry.audioTransceiver.sender.replaceTrack(audioTrack);
-    }));
+    const failures = (await Promise.all([...peerConnections.values()].map(entry =>
+      replaceLocalTracks(entry, videoTrack, audioTrack)
+    ))).flat();
+    if (failures.length) {
+      const recipients = [...new Set(failures.map(failure => failure.peerId.slice(0, 8)))];
+      const mediaTypes = [...new Set(failures.map(failure => failure.mediaType))].join(' e ');
+      toast(`A transmissão começou, mas ${mediaTypes} não pôde ser enviado para ${recipients.join(', ')}.`);
+    }
     if (shareSystemAudio && !audioTrack) toast('A tela será transmitida sem áudio: não foi possível capturar o som do sistema.');
     startFallbackFrames();
     if (signalSocket?.readyState === WebSocket.OPEN) {
@@ -1756,6 +1787,10 @@ const updateHeading = document.querySelector('#updateHeading');
 const updateMessage = document.querySelector('#updateMessage');
 const updateProgress = document.querySelector('#updateProgress');
 let updateState = 'idle';
+
+window.enlaceApp?.getVersion?.().then(version => {
+  if (version) document.querySelector('#appVersion').textContent = version;
+}).catch(error => console.error('Não foi possível carregar a versão do Enlace:', error));
 
 function setUpdateView(heading, message, buttonText, state, showProgress = false) {
   updateHeading.textContent = heading;
