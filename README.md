@@ -2,6 +2,10 @@
 
 Aplicativo desktop para salas temporárias e compartilhamento de tela entre computadores na mesma rede.
 
+## Conta do aplicativo
+
+O login e a criação de conta funcionam localmente neste computador. A senha é armazenada como um hash com salt; ela não é gravada em texto aberto. **Manter conectado** salva um token protegido pelo armazenamento seguro do Windows. A conta não é sincronizada entre computadores nem usada para autenticar participantes pela rede; cada computador precisa criar sua própria conta. Os dados ficam na pasta de dados do Enlace no perfil do usuário do Windows e permanecem após atualizar o aplicativo.
+
 ## Como conectar dois computadores
 
 1. Abra o Enlace no computador que vai criar a sala e clique em **Criar uma sala**.
@@ -10,7 +14,7 @@ Aplicativo desktop para salas temporárias e compartilhamento de tela entre comp
 4. Se o Windows perguntar, permita que o Enlace se comunique em redes privadas. Os dois computadores precisam conseguir se alcançar pela rede; uma VM em modo NAT pode bloquear essa conexão.
 5. Qualquer participante pode clicar em **Compartilhar minha tela**. O vídeo é enviado diretamente entre os participantes por WebRTC; o Enlace não grava a transmissão.
 
-O primeiro protótipo aceita dois computadores por sala. O controle remoto de mouse e teclado ainda não está implementado. A sinalização local funciona na LAN e em VPNs de rede privada, como Radmin VPN. Para conectar pessoas em redes diferentes sem VPN, será necessário hospedar a sinalização na internet; algumas redes também exigem um servidor TURN para retransmitir mídia.
+Atualmente, cada sala aceita até três participantes. Qualquer participante pode compartilhar a tela. O controle remoto de mouse e teclado está disponível no Windows e exige aprovação explícita da pessoa que compartilha. A sinalização local funciona na LAN e em VPNs de rede privada, como Radmin VPN. Para conectar pessoas em redes diferentes sem VPN, será necessário hospedar a sinalização na internet; algumas redes também exigem um servidor TURN para retransmitir mídia.
 
 ## Desenvolvimento
 

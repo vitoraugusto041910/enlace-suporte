@@ -2,6 +2,10 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('enlaceApp', {
   getVersion: () => ipcRenderer.invoke('enlace:version'),
+  restoreLogin: () => ipcRenderer.invoke('enlace:auth:restore'),
+  createAccount: details => ipcRenderer.invoke('enlace:auth:create-account', details),
+  login: details => ipcRenderer.invoke('enlace:auth:login', details),
+  logout: () => ipcRenderer.invoke('enlace:auth:logout'),
   getNetworkInfo: () => ipcRenderer.invoke('enlace:network-info'),
   setScreenSharing: active => ipcRenderer.invoke('enlace:set-screen-sharing', active),
   requestControlConsent: () => ipcRenderer.invoke('enlace:request-control-consent'),

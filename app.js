@@ -1,5 +1,7 @@
 const homeView = document.querySelector('#homeView');
 const roomView = document.querySelector('#roomView');
+const appShell = document.querySelector('#appShell');
+const authScreen = document.querySelector('#authScreen');
 const roomList = document.querySelector('#roomList');
 const roomCodeInput = document.querySelector('#roomCode');
 const stage = document.querySelector('#screenStage');
@@ -46,6 +48,110 @@ let lastPointerSentAt = 0;
 let controlRequestTimer = null;
 let toastTimer;
 const rooms = [];
+let currentAccount = null;
+
+const authForm = document.querySelector('#authForm');
+const authError = document.querySelector('#authError');
+let authMode = 'login';
+
+function setAuthMode(mode) {
+  authMode = mode === 'create' ? 'create' : 'login';
+  const creating = authMode === 'create';
+  document.querySelector('#authEyebrow').textContent = creating ? 'CRIE SEU ESPAÇO' : 'BEM-VINDO DE VOLTA';
+  document.querySelector('#authHeading').textContent = creating ? 'Crie sua conta' : 'Entre na sua conta';
+  document.querySelector('#authDescription').textContent = creating
+    ? 'Escolha um login e uma senha para usar neste computador.'
+    : 'Use seu login e sua senha para continuar.';
+  document.querySelector('#displayNameField').hidden = !creating;
+  document.querySelector('#confirmPasswordField').hidden = !creating;
+  document.querySelector('#authPassword').autocomplete = creating ? 'new-password' : 'current-password';
+  document.querySelector('#authSubmit').textContent = creating ? 'Criar conta e entrar' : 'Entrar';
+  document.querySelector('#authSwitchText').textContent = creating ? 'Já tem uma conta?' : 'Ainda não tem uma conta?';
+  document.querySelector('#authSwitchButton').textContent = creating ? 'Fazer login' : 'Criar conta';
+  authError.hidden = true;
+}
+
+function showAuthScreen(message = '') {
+  currentAccount = null;
+  appShell.hidden = true;
+  authScreen.hidden = false;
+  if (message) {
+    authError.textContent = message;
+    authError.hidden = false;
+  }
+}
+
+function enterApp(account) {
+  currentAccount = account;
+  const displayName = account.displayName || account.username;
+  const initial = [...displayName.trim()][0]?.toLocaleUpperCase('pt-BR') || 'E';
+  document.querySelector('#profileName').textContent = displayName;
+  document.querySelector('#profileLogin').textContent = `@${account.username}`;
+  document.querySelector('#profileAvatar').textContent = initial;
+  document.querySelector('#topAvatar').textContent = initial;
+  authScreen.hidden = true;
+  appShell.hidden = false;
+}
+
+document.querySelector('#authSwitchButton').addEventListener('click', () => {
+  setAuthMode(authMode === 'login' ? 'create' : 'login');
+});
+
+authForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  authError.hidden = true;
+  const username = document.querySelector('#authUsername').value.trim();
+  const password = document.querySelector('#authPassword').value;
+  const remember = document.querySelector('#rememberLogin').checked;
+  const submit = document.querySelector('#authSubmit');
+  let details = { username, password, remember };
+  if (authMode === 'create') {
+    const displayName = document.querySelector('#authDisplayName').value.trim();
+    const confirmation = document.querySelector('#authConfirmPassword').value;
+    if (password !== confirmation) {
+      authError.textContent = 'As senhas não coincidem.';
+      authError.hidden = false;
+      return;
+    }
+    details = { ...details, displayName };
+  }
+
+  submit.disabled = true;
+  submit.textContent = authMode === 'create' ? 'Criando conta…' : 'Entrando…';
+  try {
+    const result = authMode === 'create'
+      ? await window.enlaceApp?.createAccount?.(details)
+      : await window.enlaceApp?.login?.(details);
+    if (!result?.account) {
+      authError.textContent = result?.error || 'Não foi possível acessar a conta. Tente novamente.';
+      authError.hidden = false;
+      return;
+    }
+    enterApp(result.account);
+    authForm.reset();
+    document.querySelector('#rememberLogin').checked = true;
+    setAuthMode('login');
+    if (result.rememberUnavailable) toast('Conta acessada, mas o Windows não disponibilizou o armazenamento seguro para manter a sessão.');
+  } catch (error) {
+    authError.textContent = error.message || 'Não foi possível acessar a conta. Tente novamente.';
+    authError.hidden = false;
+  } finally {
+    submit.disabled = false;
+    submit.textContent = authMode === 'create' ? 'Criar conta e entrar' : 'Entrar';
+  }
+});
+
+document.querySelector('#logoutButton').addEventListener('click', async () => {
+  if (!currentAccount) return;
+  const account = currentAccount;
+  if (activeRoom || stream) backHome();
+  await window.enlaceApp?.logout?.(account.username);
+  document.querySelector('#authUsername').value = account.username;
+  document.querySelector('#authPassword').value = '';
+  document.querySelector('#rememberLogin').checked = false;
+  setAuthMode('login');
+  showAuthScreen();
+});
 
 function toast(message) {
   const el = document.querySelector('#toast');
@@ -1368,3 +1474,8 @@ window.enlaceApp?.onControlEvent?.(event => {
     toast('O controle remoto foi interrompido.');
   }
 });
+
+window.enlaceApp?.restoreLogin?.().then(account => {
+  if (account?.username) enterApp(account);
+  else showAuthScreen(account?.error || '');
+}).catch(error => showAuthScreen(error.message || 'Não foi possível carregar a sessão salva.'));

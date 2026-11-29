@@ -1,8 +1,10 @@
-const { app, BrowserWindow, desktopCapturer, dialog, ipcMain, session } = require('electron');
+const { app, BrowserWindow, desktopCapturer, dialog, ipcMain, safeStorage, session } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const { WebSocketServer, WebSocket } = require('ws');
 const os = require('node:os');
-const { randomUUID } = require('node:crypto');
+const { randomBytes, randomUUID, scrypt, timingSafeEqual } = require('node:crypto');
+const { promisify } = require('node:util');
+const fs = require('node:fs/promises');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const SIGNAL_PORT = 41910;
@@ -18,6 +20,84 @@ let inputWorkerReady = null;
 let remoteInputWindowStartedAt = 0;
 let remoteInputWindowCount = 0;
 const signalingRooms = new Map();
+const scryptAsync = promisify(scrypt);
+const AUTH_FILE = 'local-accounts.json';
+
+function getAuthFilePath() {
+  return path.join(app.getPath('userData'), AUTH_FILE);
+}
+
+async function readAuthStore() {
+  try {
+    const store = JSON.parse(await fs.readFile(getAuthFilePath(), 'utf8'));
+    return { accounts: Array.isArray(store.accounts) ? store.accounts : [], remembered: typeof store.remembered === 'string' ? store.remembered : null };
+  } catch (error) {
+    if (error.code === 'ENOENT') return { accounts: [], remembered: null };
+    throw new Error('Não foi possível ler os dados locais das contas.');
+  }
+}
+
+async function writeAuthStore(store) {
+  await fs.mkdir(app.getPath('userData'), { recursive: true });
+  await fs.writeFile(getAuthFilePath(), JSON.stringify(store, null, 2), 'utf8');
+}
+
+function publicAccount(account) {
+  return { username: account.username, displayName: account.displayName };
+}
+
+async function hashSecret(secret, salt) {
+  return Buffer.from(await scryptAsync(secret, salt, 64));
+}
+
+async function verifySecret(secret, saltHex, hashHex) {
+  if (typeof saltHex !== 'string' || typeof hashHex !== 'string') return false;
+  const expected = Buffer.from(hashHex, 'hex');
+  if (expected.length !== 64) return false;
+  const actual = await hashSecret(secret, Buffer.from(saltHex, 'hex'));
+  return timingSafeEqual(actual, expected);
+}
+
+async function rememberAccount(store, account, remember) {
+  if (!remember) {
+    account.sessionSalt = null;
+    account.sessionHash = null;
+    store.remembered = null;
+    return false;
+  }
+  if (!safeStorage.isEncryptionAvailable()) {
+    account.sessionSalt = null;
+    account.sessionHash = null;
+    store.remembered = null;
+    return false;
+  }
+  const token = randomBytes(32).toString('hex');
+  const salt = randomBytes(16);
+  account.sessionSalt = salt.toString('hex');
+  account.sessionHash = (await hashSecret(token, salt)).toString('hex');
+  store.remembered = safeStorage.encryptString(JSON.stringify({ username: account.username, token })).toString('base64');
+  return true;
+}
+
+async function restoreRememberedAccount() {
+  if (!safeStorage.isEncryptionAvailable()) return null;
+  const store = await readAuthStore();
+  if (!store.remembered) return null;
+  try {
+    const remembered = JSON.parse(safeStorage.decryptString(Buffer.from(store.remembered, 'base64')));
+    const account = store.accounts.find(item => item.username === remembered.username);
+    if (!account || !await verifySecret(remembered.token, account.sessionSalt, account.sessionHash)) {
+      store.remembered = null;
+      await writeAuthStore(store);
+      return null;
+    }
+    return publicAccount(account);
+  } catch {
+    store.remembered = null;
+    await writeAuthStore(store);
+    return null;
+  }
+}
 
 const INPUT_WORKER_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -374,6 +454,71 @@ function createWindow() {
 
 app.whenReady().then(() => {
   ipcMain.handle('enlace:version', () => app.getVersion());
+  ipcMain.handle('enlace:auth:restore', async event => {
+    if (event.sender !== mainWindow?.webContents) return null;
+    try { return await restoreRememberedAccount(); }
+    catch (error) { return { error: error.message }; }
+  });
+  ipcMain.handle('enlace:auth:create-account', async (event, details = {}) => {
+    if (event.sender !== mainWindow?.webContents) return { error: 'Solicitação inválida.' };
+    const username = typeof details.username === 'string' ? details.username.trim().toLowerCase() : '';
+    const displayName = typeof details.displayName === 'string' ? details.displayName.trim() : '';
+    const password = typeof details.password === 'string' ? details.password : '';
+    if (!/^[a-z0-9._-]{3,32}$/.test(username)) return { error: 'Use um login de 3 a 32 caracteres: letras, números, ponto, traço ou sublinhado.' };
+    if (displayName.length < 2 || displayName.length > 40) return { error: 'O nome precisa ter entre 2 e 40 caracteres.' };
+    if (password.length < 8 || password.length > 128) return { error: 'A senha precisa ter entre 8 e 128 caracteres.' };
+    try {
+      const store = await readAuthStore();
+      if (store.accounts.some(account => account.username === username)) return { error: 'Esse login já está cadastrado neste computador.' };
+      const salt = randomBytes(16);
+      const account = {
+        username,
+        displayName,
+        salt: salt.toString('hex'),
+        passwordHash: (await hashSecret(password, salt)).toString('hex'),
+        sessionSalt: null,
+        sessionHash: null
+      };
+      const remembered = await rememberAccount(store, account, Boolean(details.remember));
+      store.accounts.push(account);
+      await writeAuthStore(store);
+      return { account: publicAccount(account), remembered, rememberUnavailable: Boolean(details.remember && !remembered) };
+    } catch (error) {
+      console.error('Falha ao criar conta local:', error);
+      return { error: error.message || 'Não foi possível salvar a conta neste computador.' };
+    }
+  });
+  ipcMain.handle('enlace:auth:login', async (event, details = {}) => {
+    if (event.sender !== mainWindow?.webContents) return { error: 'Solicitação inválida.' };
+    const username = typeof details.username === 'string' ? details.username.trim().toLowerCase() : '';
+    const password = typeof details.password === 'string' ? details.password : '';
+    if (!username || !password) return { error: 'Informe seu login e sua senha.' };
+    try {
+      const store = await readAuthStore();
+      const account = store.accounts.find(item => item.username === username);
+      if (!account || !await verifySecret(password, account.salt, account.passwordHash)) return { error: 'Login ou senha incorretos.' };
+      const remembered = await rememberAccount(store, account, Boolean(details.remember));
+      await writeAuthStore(store);
+      return { account: publicAccount(account), remembered, rememberUnavailable: Boolean(details.remember && !remembered) };
+    } catch (error) {
+      console.error('Falha ao entrar na conta local:', error);
+      return { error: error.message || 'Não foi possível acessar os dados da conta.' };
+    }
+  });
+  ipcMain.handle('enlace:auth:logout', async (event, username) => {
+    if (event.sender !== mainWindow?.webContents) return false;
+    try {
+      const store = await readAuthStore();
+      const account = store.accounts.find(item => item.username === username);
+      if (account) { account.sessionSalt = null; account.sessionHash = null; }
+      store.remembered = null;
+      await writeAuthStore(store);
+      return true;
+    } catch (error) {
+      console.error('Falha ao encerrar sessão local:', error);
+      return false;
+    }
+  });
   ipcMain.handle('enlace:network-info', () => ({ port: SIGNAL_PORT, addresses: getNetworkAddresses() }));
   ipcMain.handle('enlace:set-screen-sharing', (event, active) => {
     if (event.sender !== mainWindow?.webContents) return false;
