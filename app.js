@@ -1173,7 +1173,22 @@ async function createPeerConnection(remotePeerId) {
     sendEncodings: [{ maxFramerate: 30, priority: 'high' }]
   });
   const audioTransceiver = connection.addTransceiver('audio', { direction: 'sendrecv' });
-  const entry = { peerId: remotePeerId, connection, transceiver, audioTransceiver, pendingCandidates: [], directVideoActive: false, lastRemoteFrameAt: 0, lastRenderedFrameId: 0 };
+  const entry = {
+    peerId: remotePeerId,
+    connection,
+    transceiver,
+    audioTransceiver,
+    pendingCandidates: [],
+    signalChain: Promise.resolve(),
+    polite: Boolean(peerId && peerId.localeCompare(remotePeerId) > 0),
+    makingOffer: false,
+    isSettingRemoteAnswerPending: false,
+    ignoreOffer: false,
+    needsNegotiation: false,
+    directVideoActive: false,
+    lastRemoteFrameAt: 0,
+    lastRenderedFrameId: 0
+  };
   peerConnections.set(remotePeerId, entry);
   if (remoteSharingPeers.has(remotePeerId) && !selectedRemotePeerId) ensureSelectedRemotePeer();
   connection.ondatachannel = event => {
@@ -1223,23 +1238,57 @@ async function startPeerNegotiation(remotePeerId) {
     const channel = entry.connection.createDataChannel('remote-control');
     attachControlChannel(entry, channel);
   }
-  const offer = await entry.connection.createOffer();
-  await entry.connection.setLocalDescription(offer);
-  sendSignal(remotePeerId, { type: 'description', description: entry.connection.localDescription });
+  await negotiatePeer(entry);
+}
+
+async function negotiatePeer(entry) {
+  const connection = entry.connection;
+  if (entry.makingOffer || connection.signalingState !== 'stable') {
+    entry.needsNegotiation = true;
+    return;
+  }
+  entry.needsNegotiation = false;
+  entry.makingOffer = true;
+  try {
+    const offer = await connection.createOffer();
+    await connection.setLocalDescription(offer);
+    sendSignal(entry.peerId, { type: 'description', description: connection.localDescription });
+  } finally {
+    entry.makingOffer = false;
+  }
 }
 
 async function handlePeerSignal(remotePeerId, signal) {
   const entry = await createPeerConnection(remotePeerId);
+  const operation = entry.signalChain.catch(() => {}).then(() => processPeerSignal(entry, signal));
+  entry.signalChain = operation.catch(() => {});
+  return operation;
+}
+
+async function processPeerSignal(entry, signal) {
+  const remotePeerId = entry.peerId;
   const connection = entry.connection;
   if (signal.type === 'description') {
-    await connection.setRemoteDescription(signal.description);
+    const description = signal.description;
+    const readyForOffer = !entry.makingOffer &&
+      (connection.signalingState === 'stable' || entry.isSettingRemoteAnswerPending);
+    const offerCollision = description.type === 'offer' && !readyForOffer;
+    entry.ignoreOffer = !entry.polite && offerCollision;
+    if (entry.ignoreOffer) return;
+    if (offerCollision) await connection.setLocalDescription({ type: 'rollback' });
+    entry.isSettingRemoteAnswerPending = description.type === 'answer';
+    await connection.setRemoteDescription(description);
+    entry.isSettingRemoteAnswerPending = false;
+    entry.ignoreOffer = false;
     for (const candidate of entry.pendingCandidates.splice(0)) await connection.addIceCandidate(candidate);
-    if (signal.description.type === 'offer') {
+    if (description.type === 'offer') {
       const answer = await connection.createAnswer();
       await connection.setLocalDescription(answer);
       sendSignal(remotePeerId, { type: 'description', description: connection.localDescription });
     }
+    if (entry.needsNegotiation && connection.signalingState === 'stable') await negotiatePeer(entry);
   } else if (signal.type === 'candidate') {
+    if (entry.ignoreOffer) return;
     if (connection.remoteDescription) await connection.addIceCandidate(signal.candidate);
     else entry.pendingCandidates.push(signal.candidate);
   }
@@ -1649,9 +1698,16 @@ async function chooseAndShareScreen(askQuality = true) {
     await window.enlaceApp?.setScreenSharing?.(true);
     screenVideo.srcObject = nextStream;
     await screenVideo.play().catch(() => {});
-    const failures = (await Promise.all([...peerConnections.values()].map(entry =>
-      replaceLocalTracks(entry, videoTrack, audioTrack)
-    ))).flat();
+    const failures = (await Promise.all([...peerConnections.values()].map(async entry => {
+      const trackFailures = await replaceLocalTracks(entry, videoTrack, audioTrack);
+      try {
+        await negotiatePeer(entry);
+      } catch (error) {
+        mediaDiagnostics.lastError = `negociacao ${entry.peerId.slice(0, 8)}: ${error.message || error}`;
+        updateMediaDiagnostics();
+      }
+      return trackFailures;
+    }))).flat();
     if (failures.length) {
       const recipients = [...new Set(failures.map(failure => failure.peerId.slice(0, 8)))];
       const mediaTypes = [...new Set(failures.map(failure => failure.mediaType))].join(' e ');
