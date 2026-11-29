@@ -14,12 +14,17 @@ const stageFullscreenButton = document.querySelector('#toggleStageFullscreen');
 const stageFullscreenExitButton = document.querySelector('#exitStageFullscreen');
 const mediaNotice = document.querySelector('#mediaNotice');
 const dialog = document.querySelector('#infoDialog');
+const mediaStats = globalThis.EnlaceMediaStats;
 let activeRoom = null;
+let roomHostPeerId = null;
+let signalUsesTls = false;
 let stream = null;
 let remoteStream = null;
 let remoteVideoEntry = null;
+let selectedRemotePeerId = null;
 let remoteSharing = false;
 let remoteSharingPeers = new Set();
+let remotePreviewStatusTimer = null;
 let remoteFrameMode = false;
 let remoteDirectVideoActive = false;
 let fallbackRequestTimer = null;
@@ -37,11 +42,14 @@ let peerId = null;
 let roomPeers = new Set();
 let peerConnections = new Map();
 let roomIsHost = false;
-let networkInfo = { port: 41910, addresses: [] };
+let networkInfo = { port: 41910, addresses: [], iceServers: [{ urls: 'stun:stun.l.google.com:19302' }], warning: null };
+let networkInfoPromise = Promise.resolve(networkInfo);
 let controlGrantedByPeer = false;
 let controlGrantedToPeer = false;
 let controlRequestPending = false;
 let controlPromptOpen = false;
+let controlPeerId = null;
+let controlPromptPeerId = null;
 let pressedRemoteKeys = new Set();
 let pressedRemoteButtons = new Set();
 let lastPointerSentAt = 0;
@@ -207,17 +215,229 @@ function renderServerAddresses() {
 
 function renderParticipants() {
   const people = [
-    { name: 'Você', detail: roomIsHost ? 'Anfitrião' : 'Participante', initials: 'V', host: roomIsHost },
-    ...[...roomPeers].map(() => ({ name: 'Convidado', detail: 'Conectado', initials: 'C', host: false }))
+    { peerId, name: currentAccount?.displayName || 'Você', detail: roomIsHost ? 'Anfitrião' : 'Você', host: peerId === roomHostPeerId, local: true },
+    ...[...roomPeers].map(id => ({
+      peerId: id,
+      name: `Participante ${id.slice(0, 8)}`,
+      detail: remoteSharingPeers.has(id) ? 'Transmitindo' : 'Conectado',
+      host: id === roomHostPeerId,
+      local: false
+    }))
   ];
-  document.querySelector('#peopleList').innerHTML = people.map(person => `<div class="person-row"><div class="person-avatar" style="background:${person.host ? '#d9e8c5' : '#e8e2d7'};color:${person.host ? '#49662e' : '#816d52'}">${person.initials}</div><span class="person-info"><b>${person.name}</b><small>${person.detail}</small></span>${person.host ? '<span class="host-label">VOCÊ</span>' : ''}</div>`).join('');
+  const peopleList = document.querySelector('#peopleList');
+  peopleList.replaceChildren(...people.map(person => {
+    const row = document.createElement('div');
+    row.className = 'person-row';
+    const avatar = document.createElement('div');
+    avatar.className = 'person-avatar';
+    avatar.textContent = person.local ? (person.name[0] || 'V').toUpperCase() : 'P';
+    const info = document.createElement('span');
+    info.className = 'person-info';
+    const name = document.createElement('b');
+    name.textContent = person.name;
+    const status = document.createElement('small');
+    status.textContent = person.detail;
+    info.append(name, status);
+    row.append(avatar, info);
+    if (person.host) {
+      const hostLabel = document.createElement('span');
+      hostLabel.className = 'host-label';
+      hostLabel.textContent = 'ANFITRIÃO';
+      row.append(hostLabel);
+    }
+    if (!person.local && remoteSharingPeers.has(person.peerId)) {
+      const viewButton = document.createElement('button');
+      viewButton.type = 'button';
+      viewButton.className = 'participant-view-button';
+      viewButton.dataset.viewPeer = person.peerId;
+      viewButton.textContent = 'Ver tela';
+      viewButton.setAttribute('aria-label', `Ver tela de ${person.name}`);
+      row.append(viewButton);
+    }
+    if (roomIsHost && !person.local) {
+      const removeButton = document.createElement('button');
+      removeButton.type = 'button';
+      removeButton.className = 'kick-button';
+      removeButton.dataset.kickPeer = person.peerId;
+      removeButton.textContent = 'Remover';
+      removeButton.setAttribute('aria-label', `Remover ${person.name} da sala`);
+      row.append(removeButton);
+    }
+    return row;
+  }));
   document.querySelector('#peopleCount').textContent = people.length;
   document.querySelector('#participantCount').textContent = `${people.length} participante${people.length > 1 ? 's' : ''}`;
   document.querySelector('#roomTitle').textContent = roomPeers.size ? 'Conexão estabelecida.' : roomIsHost ? 'Sala pronta.' : 'Você entrou na sala.';
+  renderRemoteShareSelector();
+}
+
+function renderRemoteShareSelector() {
+  const sharers = [...remoteSharingPeers];
+  if (!sharers.includes(selectedRemotePeerId)) selectedRemotePeerId = sharers[0] || null;
+  for (const button of document.querySelectorAll('.participant-view-button')) {
+    const active = button.dataset.viewPeer === selectedRemotePeerId;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+    button.textContent = active ? 'Exibindo' : 'Ver tela';
+  }
+}
+
+function createRemotePreview(entry) {
+  const tile = document.createElement('div');
+  tile.className = 'remote-preview-tile';
+  tile.tabIndex = 0;
+  tile.setAttribute('role', 'button');
+  const video = document.createElement('video');
+  video.autoplay = true;
+  video.playsInline = true;
+  video.muted = true;
+  video.hidden = true;
+  const canvas = document.createElement('canvas');
+  canvas.hidden = true;
+  const placeholder = document.createElement('span');
+  placeholder.className = 'remote-preview-placeholder';
+  placeholder.textContent = 'Conectando vídeo…';
+  const label = document.createElement('span');
+  label.className = 'remote-preview-label';
+  tile.append(video, canvas, placeholder, label);
+  const select = () => selectRemotePeer(entry.peerId);
+  tile.addEventListener('click', select);
+  tile.addEventListener('keydown', event => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      select();
+    }
+  });
+  entry.previewTile = tile;
+  entry.previewVideo = video;
+  entry.previewCanvas = canvas;
+  video.requestVideoFrameCallback?.(function onFrame() {
+    if (entry.previewVideo !== video) return;
+    const wasDirectVideoActive = entry.directVideoActive && Date.now() - entry.lastRemoteFrameAt < 2200;
+    entry.directVideoActive = true;
+    entry.lastRemoteFrameAt = Date.now();
+    if (selectedRemotePeerId !== entry.peerId && !wasDirectVideoActive) renderRemoteTiles();
+    video.requestVideoFrameCallback(onFrame);
+  });
+  video.addEventListener('playing', () => {
+    if (!video.requestVideoFrameCallback && video.videoWidth > 0) {
+      entry.directVideoActive = true;
+      entry.lastRemoteFrameAt = Date.now();
+      renderRemoteTiles();
+    }
+  });
+  videoGrid.append(tile);
+}
+
+function removeRemotePreview(entry) {
+  if (!entry.previewTile) return;
+  entry.previewVideo.pause();
+  entry.previewVideo.srcObject = null;
+  entry.previewTile.remove();
+  entry.previewVideo = null;
+  entry.previewCanvas = null;
+  entry.previewTile = null;
+}
+
+function renderRemoteTiles() {
+  if (remoteSharingPeers.size && !remotePreviewStatusTimer) {
+    remotePreviewStatusTimer = setInterval(renderRemoteTiles, 1000);
+  } else if (!remoteSharingPeers.size && remotePreviewStatusTimer) {
+    clearInterval(remotePreviewStatusTimer);
+    remotePreviewStatusTimer = null;
+  }
+  for (const entry of peerConnections.values()) {
+    if (!entry.previewTile) createRemotePreview(entry);
+    const active = remoteSharingPeers.has(entry.peerId);
+    const selected = active && entry.peerId === selectedRemotePeerId;
+    const directActive = entry.directVideoActive && Date.now() - entry.lastRemoteFrameAt < 2200;
+    const hasFallbackFrame = entry.hasFallbackFrame;
+    const video = entry.previewVideo;
+    const canvas = entry.previewCanvas;
+    const placeholder = entry.previewTile.querySelector('.remote-preview-placeholder');
+    const label = entry.previewTile.querySelector('.remote-preview-label');
+
+    entry.previewTile.hidden = !active || selected;
+    entry.previewTile.classList.toggle('loading', !directActive && !hasFallbackFrame);
+    entry.previewTile.setAttribute('aria-label', `Selecionar transmissão de ${entry.peerId.slice(0, 8)}`);
+    label.textContent = `${entry.peerId === roomHostPeerId ? 'Anfitrião' : 'Participante'} ${entry.peerId.slice(0, 8)}`;
+    placeholder.hidden = directActive || hasFallbackFrame || selected;
+    const hasLiveVideo = Boolean(entry.remoteStream?.getVideoTracks().some(track => track.readyState === 'live'));
+    video.hidden = selected || !hasLiveVideo;
+    canvas.hidden = selected || directActive || !hasFallbackFrame;
+    if (entry.remoteStream && video.srcObject !== entry.remoteStream) {
+      video.srcObject = entry.remoteStream;
+      video.play().catch(() => {});
+    }
+  }
+  remoteVideo.classList.toggle('remote-focus', Boolean(remoteSharing && selectedRemotePeerId && !remoteFrameMode));
+  remoteCanvas.classList.toggle('remote-focus', Boolean(remoteSharing && selectedRemotePeerId && remoteFrameMode));
+}
+
+document.querySelector('#peopleList')?.addEventListener('click', event => {
+  const viewButton = event.target.closest('button[data-view-peer]');
+  if (viewButton) {
+    selectRemotePeer(viewButton.dataset.viewPeer);
+    return;
+  }
+  const kickButton = event.target.closest('button[data-kick-peer]');
+  if (!roomIsHost || !kickButton || signalSocket?.readyState !== WebSocket.OPEN) return;
+  const targetId = kickButton.dataset.kickPeer;
+  if (!roomPeers.has(targetId) || !window.confirm(`Remover ${targetId.slice(0, 8)} da sala?`)) return;
+  signalSocket.send(JSON.stringify({ type: 'kick', peerId: targetId }));
+});
+
+function selectRemotePeer(id) {
+  if (!remoteSharingPeers.has(id)) return;
+  const entry = peerConnections.get(id);
+  if (!entry) return;
+  if (controlPeerId && controlPeerId !== id && (controlGrantedByPeer || controlGrantedToPeer || controlRequestPending)) {
+    resetControlState(true);
+  }
+  selectedRemotePeerId = id;
+  remoteVideoEntry = entry;
+  remoteStream = entry.remoteStream || null;
+  remoteVideo.srcObject = remoteStream;
+  remoteVideo.muted = !remoteStream?.getAudioTracks().some(track => track.readyState === 'live');
+  remoteFrameMode = Boolean(entry.relayActive && Date.now() - entry.lastRelayFrameAt < 2200);
+  lastRemoteFrameAt = entry.lastRemoteFrameAt || 0;
+  remoteDirectVideoActive = Boolean(entry.directVideoActive && Date.now() - entry.lastRemoteFrameAt < 2200);
+  fallbackRequestCount = 0;
+  fallbackSourceStatus = 'unknown';
+  if (!remoteFrameMode) {
+    remoteCanvas.width = 0;
+    remoteCanvas.height = 0;
+  }
+  remoteVideo.play().catch(() => {});
+  renderRemoteShareSelector();
+  updateShareView();
+  scheduleFallbackRequest();
+}
+
+function ensureSelectedRemotePeer() {
+  if (selectedRemotePeerId && remoteSharingPeers.has(selectedRemotePeerId)) {
+    selectRemotePeer(selectedRemotePeerId);
+    return;
+  }
+  const nextPeerId = remoteSharingPeers.values().next().value;
+  if (nextPeerId) selectRemotePeer(nextPeerId);
+  else {
+    selectedRemotePeerId = null;
+    remoteVideoEntry = null;
+    remoteStream = null;
+    remoteVideo.srcObject = null;
+    remoteCanvas.width = 0;
+    remoteCanvas.height = 0;
+    remoteFrameMode = false;
+  }
 }
 
 function backHome() {
   activeRoom = null;
+  roomHostPeerId = null;
+  selectedRemotePeerId = null;
+  signalUsesTls = false;
+  updateTransportSecurityNotice();
   stopShare('Aguardando compartilhamento', false);
   if (signalSocket) {
     try { signalSocket.send(JSON.stringify({ type: 'leave' })); } catch {}
@@ -225,6 +445,7 @@ function backHome() {
     signalSocket = null;
   }
   for (const peer of peerConnections.values()) peer.connection.close();
+  for (const peer of peerConnections.values()) removeRemotePreview(peer);
   peerConnections.clear();
   roomPeers.clear();
   peerId = null;
@@ -249,6 +470,14 @@ function backHome() {
   document.querySelector('#crumbCurrent').textContent = 'Visão geral';
 }
 
+function updateTransportSecurityNotice() {
+  const notice = document.querySelector('.screen-footer > span:first-child');
+  if (!notice) return;
+  notice.textContent = signalUsesTls
+    ? '◈ Mídia WebRTC criptografada · Sinalização e fallback com TLS · Sem gravação nesta versão'
+    : '◈ Mídia WebRTC criptografada · Sinalização e fallback sem TLS · Sem gravação nesta versão';
+}
+
 function resetShare() {
   stopShare('Aguardando compartilhamento');
 }
@@ -261,8 +490,8 @@ function updateShareView() {
   videoGrid.hidden = sharingCount === 0;
   videoGrid.dataset.count = String(sharingCount);
   screenVideo.hidden = !localSharing;
-  remoteVideo.hidden = !remoteSharing || remoteFrameMode;
-  remoteCanvas.hidden = !remoteSharing || !remoteFrameMode;
+  remoteVideo.hidden = !remoteSharing || !selectedRemotePeerId || remoteFrameMode;
+  remoteCanvas.hidden = !remoteSharing || !selectedRemotePeerId || !remoteFrameMode;
   stage.querySelector('.stage-empty').hidden = sharingCount > 0;
   document.querySelector('#liveBadge').hidden = !localSharing;
   document.querySelector('#remoteLiveBadge').hidden = !remoteSharing;
@@ -277,6 +506,8 @@ function updateShareView() {
   updateMediaNotice();
   updateRemoteAudioControl();
   updateControlView();
+  renderRemoteShareSelector();
+  renderRemoteTiles();
 }
 
 function updateRemoteAudioControl() {
@@ -394,10 +625,66 @@ function updateMediaDiagnostics() {
 
 document.querySelector('#mediaDiagnosticsButton')?.addEventListener('click', () => {
   updateMediaDiagnostics();
+  updateWebRtcDiagnostics();
   document.querySelector('#mediaDiagnosticsDialog')?.showModal();
 });
 document.querySelector('#closeMediaDiagnostics')?.addEventListener('click', () => document.querySelector('#mediaDiagnosticsDialog')?.close());
 document.querySelector('#closeMediaDiagnosticsButton')?.addEventListener('click', () => document.querySelector('#mediaDiagnosticsDialog')?.close());
+
+function formatMetric(value, digits = 0) {
+  return value === null || value === undefined ? 'n/d' : Number(value.toFixed(digits)).toString();
+}
+
+function formatMediaMetrics(metrics, mediaType, direction) {
+  if (!metrics) return `${mediaType} ${direction}: sem faixa`;
+  const fps = metrics.fps === null ? 'n/d' : formatMetric(metrics.fps, 1);
+  const details = [`bytes=${formatMetric(metrics.bytes)}`];
+  if (mediaType === 'vídeo') {
+    details.push(`quadros=${formatMetric(metrics.frames)}`);
+    if (direction === 'recebidos') {
+      details.push(`decodificados=${formatMetric(metrics.decoded)}`, `descartados=${formatMetric(metrics.dropped)}`);
+    }
+    details.push(`FPS=${fps}`);
+  } else {
+    details.push(`pacotes=${formatMetric(metrics.packets)}`);
+    if (direction === 'recebidos') {
+      details.push(`pacotes perdidos=${formatMetric(metrics.packetsLost)}`);
+      if (metrics.jitter !== null) details.push(`jitter=${formatMetric(metrics.jitter * 1000, 1)}ms`);
+    }
+  }
+  return `${mediaType} ${direction}: ${details.join('; ')}`;
+}
+
+async function updateWebRtcDiagnostics() {
+  const output = document.querySelector('#webRtcDiagnosticsOutput');
+  if (!output) return;
+  const entries = [...peerConnections.values()];
+  if (!entries.length) {
+    output.textContent = 'Nenhum participante WebRTC conectado.';
+    return;
+  }
+
+  output.textContent = 'Consultando estatísticas…';
+  const summaries = await Promise.all(entries.map(async entry => {
+    try {
+      const stats = mediaStats.summarizePeerStats(await entry.connection.getStats());
+      const route = stats.route === 'relay' ? 'relay TURN'
+        : stats.route === 'direct' ? 'direto via STUN'
+          : stats.route === 'local' ? 'direto local' : 'indisponível';
+      const rtt = stats.roundTripTime === null ? 'n/d' : `${formatMetric(stats.roundTripTime * 1000, 1)}ms`;
+      return [
+        `Participante ${entry.peerId.slice(0, 8)} · rota ICE: ${route} · RTT: ${rtt}`,
+        formatMediaMetrics(stats.videoIn, 'vídeo', 'recebidos'),
+        formatMediaMetrics(stats.videoOut, 'vídeo', 'enviados'),
+        formatMediaMetrics(stats.audioIn, 'áudio', 'recebidos'),
+        formatMediaMetrics(stats.audioOut, 'áudio', 'enviados')
+      ].join('\n');
+    } catch (error) {
+      return `Participante ${entry.peerId.slice(0, 8)} · falha ao consultar WebRTC: ${error.message || error}`;
+    }
+  }));
+  output.textContent = summaries.join('\n\n');
+}
 
 remoteVideo.addEventListener('loadeddata', updateMediaNotice);
 remoteVideo.addEventListener('playing', updateMediaNotice);
@@ -410,7 +697,9 @@ function noteRemoteVideoFrame() {
     if (Date.now() - remoteVideoEntry.lastRelayFrameAt < 2200) return;
     remoteVideoEntry.relayActive = false;
   }
-  lastRemoteFrameAt = Date.now();
+  const now = Date.now();
+  const wasDirectVideoActive = remoteDirectVideoActive && now - lastRemoteFrameAt < 2200;
+  lastRemoteFrameAt = now;
   if (remoteVideoEntry) {
     remoteVideoEntry.directVideoActive = true;
     remoteVideoEntry.lastRemoteFrameAt = lastRemoteFrameAt;
@@ -423,8 +712,10 @@ function noteRemoteVideoFrame() {
     remoteFrameMode = false;
     sendFallbackCommand('fallback:stop');
     updateShareView();
-  } else updateMediaNotice();
-  updateControlView();
+  } else if (!wasDirectVideoActive) {
+    updateMediaNotice();
+    updateControlView();
+  }
 }
 
 if (typeof remoteVideo.requestVideoFrameCallback === 'function') {
@@ -455,7 +746,7 @@ function scheduleFallbackRequest() {
     if (!remoteSharing) return;
     const now = Date.now();
     const waitingPeers = [...peerConnections.values()].filter(entry =>
-      remoteSharingPeers.has(entry.peerId) && entry.frameChannel?.readyState === 'open' &&
+      entry.peerId === selectedRemotePeerId && remoteSharingPeers.has(entry.peerId) && entry.frameChannel?.readyState === 'open' &&
       (!entry.lastRemoteFrameAt || now - entry.lastRemoteFrameAt >= 2200)
     );
     if (waitingPeers.length) {
@@ -591,24 +882,39 @@ function receiveFallbackPacket(entry, packet, fromRoomRelay = false) {
   entry.incomingFrames.delete(frameId);
   createImageBitmap(new Blob([jpeg], { type: 'image/jpeg' })).then(bitmap => {
     if (!remoteSharingPeers.has(entry.peerId) || frameId <= entry.lastRenderedFrameId) { bitmap.close(); return; }
-    remoteCanvas.width = bitmap.width;
-    remoteCanvas.height = bitmap.height;
-    remoteCanvasContext.drawImage(bitmap, 0, 0);
-    bitmap.close();
     entry.lastRenderedFrameId = frameId;
+    entry.hasFallbackFrame = true;
+    const selected = entry.peerId === selectedRemotePeerId;
+    if (selected) {
+      remoteCanvas.width = bitmap.width;
+      remoteCanvas.height = bitmap.height;
+      remoteCanvasContext.drawImage(bitmap, 0, 0);
+    } else {
+      renderRemoteTiles();
+      if (entry.previewCanvas) {
+        entry.previewCanvas.width = bitmap.width;
+        entry.previewCanvas.height = bitmap.height;
+        entry.previewCanvas.getContext('2d').drawImage(bitmap, 0, 0);
+      }
+    }
+    bitmap.close();
     mediaDiagnostics.rendered++;
-    lastRemoteFrameAt = Date.now();
-    entry.lastRemoteFrameAt = lastRemoteFrameAt;
+    entry.lastRemoteFrameAt = Date.now();
     if (fromRoomRelay) {
       entry.relayActive = true;
-      entry.lastRelayFrameAt = lastRemoteFrameAt;
+      entry.lastRelayFrameAt = entry.lastRemoteFrameAt;
     }
-    fallbackRequestCount = 0;
-    fallbackSourceStatus = 'unknown';
-    remoteFrameMode = true;
-    updateShareView();
+    if (selected) {
+      lastRemoteFrameAt = entry.lastRemoteFrameAt;
+      fallbackRequestCount = 0;
+      fallbackSourceStatus = 'unknown';
+      remoteFrameMode = true;
+      updateShareView();
+    } else {
+      renderRemoteTiles();
+    }
     updateMediaDiagnostics();
-    scheduleFallbackRequest();
+    if (selected) scheduleFallbackRequest();
   }).catch(error => {
     console.error('Falha ao decodificar quadro remoto:', error);
     mediaDiagnostics.lastError = `decodificacao: ${error.message || error}`;
@@ -648,9 +954,10 @@ function attachFrameChannel(entry, channel) {
   channel.onclose = () => { if (entry.frameChannel === channel) entry.frameChannel = null; };
 }
 
-function sendControlMessage(payload) {
-  const channel = [...peerConnections.values()].find(entry => entry.controlChannel?.readyState === 'open')?.controlChannel;
+function sendControlMessage(payload, targetPeerId = controlPeerId) {
+  const channel = targetPeerId ? peerConnections.get(targetPeerId)?.controlChannel : null;
   if (!channel) return false;
+  if (channel.readyState !== 'open') return false;
   channel.send(JSON.stringify(payload));
   return true;
 }
@@ -666,6 +973,8 @@ function resetControlState(notifyPeer = false) {
   controlGrantedByPeer = false;
   controlRequestPending = false;
   controlPromptOpen = false;
+  controlPeerId = null;
+  controlPromptPeerId = null;
   pressedRemoteKeys.clear();
   pressedRemoteButtons.clear();
   updateControlView();
@@ -674,19 +983,30 @@ function resetControlState(notifyPeer = false) {
 function attachControlChannel(entry, channel) {
   entry.controlChannel = channel;
   channel.onmessage = async event => {
-    if (typeof event.data !== 'string') return;
+    if (typeof event.data !== 'string' || event.data.length > 2048) return;
     let message;
     try { message = JSON.parse(event.data); } catch { return; }
+    if (!message || typeof message !== 'object' || Array.isArray(message) || typeof message.type !== 'string') return;
     if (message.type === 'control:request') {
-      if (!stream?.getVideoTracks().some(track => track.readyState === 'live') || controlPromptOpen || controlGrantedToPeer) {
-        if (controlGrantedToPeer) return;
+      if (Date.now() - (entry.lastControlRequestAt || 0) < 3000) {
+        if (channel.readyState === 'open') channel.send(JSON.stringify({ type: 'control:denied' }));
+        return;
+      }
+      entry.lastControlRequestAt = Date.now();
+      if (!stream?.getVideoTracks().some(track => track.readyState === 'live') || controlPromptOpen || controlGrantedToPeer || controlGrantedByPeer || controlRequestPending) {
         if (channel.readyState === 'open') channel.send(JSON.stringify({ type: 'control:denied' }));
         return;
       }
       controlPromptOpen = true;
-      const accepted = await window.enlaceApp?.requestControlConsent?.().catch(() => false);
-      controlPromptOpen = false;
-      if (accepted && stream?.getVideoTracks().some(track => track.readyState === 'live') && channel.readyState === 'open') {
+      controlPromptPeerId = entry.peerId;
+      const accepted = await window.enlaceApp?.requestControlConsent?.(entry.peerId.slice(0, 8)).catch(() => false);
+      const promptStillActive = controlPromptOpen && controlPromptPeerId === entry.peerId;
+      if (controlPromptPeerId === entry.peerId) {
+        controlPromptOpen = false;
+        controlPromptPeerId = null;
+      }
+      if (accepted && promptStillActive && stream?.getVideoTracks().some(track => track.readyState === 'live') && channel.readyState === 'open' && !controlGrantedToPeer && !controlGrantedByPeer) {
+        controlPeerId = entry.peerId;
         controlGrantedToPeer = true;
         channel.send(JSON.stringify({ type: 'control:granted' }));
         toast('Controle remoto permitido. Use o botão desta sala para revogar.');
@@ -696,37 +1016,49 @@ function attachControlChannel(entry, channel) {
       }
       updateControlView();
     } else if (message.type === 'control:granted') {
+      if (!controlRequestPending || controlPeerId !== entry.peerId) return;
       controlRequestPending = false;
       controlGrantedByPeer = true;
       clearTimeout(controlRequestTimer);
       toast('Pedido aprovado. Clique na tela compartilhada para controlar.');
       updateControlView();
     } else if (message.type === 'control:denied') {
+      if (!controlRequestPending || controlPeerId !== entry.peerId) return;
       controlRequestPending = false;
+      controlPeerId = null;
       clearTimeout(controlRequestTimer);
       toast('O pedido de controle foi recusado.');
       updateControlView();
     } else if (message.type === 'control:stop') {
+      if (controlPeerId !== entry.peerId) return;
       controlGrantedByPeer = false;
+      controlRequestPending = false;
       if (controlGrantedToPeer) {
         controlGrantedToPeer = false;
         await window.enlaceApp?.revokeControl?.();
         if (channel.readyState === 'open') channel.send(JSON.stringify({ type: 'control:revoked' }));
       }
+      controlPeerId = null;
+      pressedRemoteKeys.clear();
+      pressedRemoteButtons.clear();
       updateControlView();
     } else if (message.type === 'control:revoked') {
+      if (controlPeerId !== entry.peerId) return;
       controlGrantedByPeer = false;
       controlRequestPending = false;
+      controlPeerId = null;
       clearTimeout(controlRequestTimer);
+      pressedRemoteKeys.clear();
+      pressedRemoteButtons.clear();
       toast('A pessoa encerrou a permissão de controle.');
       updateControlView();
-    } else if (message.type === 'control:input' && controlGrantedToPeer && message.input) {
+    } else if (message.type === 'control:input' && controlGrantedToPeer && controlPeerId === entry.peerId && message.input) {
       window.enlaceApp?.sendRemoteInput?.(message.input).catch(() => {});
     }
   };
   channel.onclose = () => {
     if (entry.controlChannel === channel) entry.controlChannel = null;
-    resetControlState();
+    if (controlPeerId === entry.peerId) resetControlState();
   };
 }
 
@@ -754,9 +1086,10 @@ async function configureVideoSender(entry, track) {
 }
 
 async function createPeerConnection(remotePeerId) {
+  await networkInfoPromise;
   if (peerConnections.has(remotePeerId)) return peerConnections.get(remotePeerId);
   const connection = new RTCPeerConnection({
-    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+    iceServers: networkInfo.iceServers
   });
   const transceiver = connection.addTransceiver('video', {
     direction: 'sendrecv',
@@ -765,6 +1098,7 @@ async function createPeerConnection(remotePeerId) {
   const audioTransceiver = connection.addTransceiver('audio', { direction: 'sendrecv' });
   const entry = { peerId: remotePeerId, connection, transceiver, audioTransceiver, pendingCandidates: [], directVideoActive: false, lastRemoteFrameAt: 0, lastRenderedFrameId: 0 };
   peerConnections.set(remotePeerId, entry);
+  if (remoteSharingPeers.has(remotePeerId) && !selectedRemotePeerId) ensureSelectedRemotePeer();
   connection.ondatachannel = event => {
     if (event.channel.label === 'screen-frame-fallback') attachFrameChannel(entry, event.channel);
     else if (event.channel.label === 'remote-control') attachControlChannel(entry, event.channel);
@@ -777,18 +1111,16 @@ async function createPeerConnection(remotePeerId) {
     for (const incomingTrack of [...event.streams.flatMap(mediaStream => mediaStream.getTracks()), event.track]) {
       if (!entry.remoteStream.getTracks().includes(incomingTrack)) entry.remoteStream.addTrack(incomingTrack);
     }
-    remoteStream = entry.remoteStream;
     event.track.addEventListener('ended', updateRemoteAudioControl, { once: true });
-    entry.remoteStream = remoteStream;
-    remoteVideoEntry = entry;
-    remoteVideo.srcObject = remoteStream;
-    remoteVideo.muted = !remoteStream.getAudioTracks().some(track => track.readyState === 'live');
-    remoteVideo.play().catch(() => {
-      if (remoteStream.getAudioTracks().some(track => track.readyState === 'live')) {
-        remoteVideo.muted = true;
-        updateRemoteAudioControl();
-      }
-    });
+    if (selectedRemotePeerId === remotePeerId || (!selectedRemotePeerId && remoteSharingPeers.has(remotePeerId))) {
+      selectRemotePeer(remotePeerId);
+      remoteVideo.play().catch(() => {
+        if (remoteVideo.srcObject?.getAudioTracks().some(track => track.readyState === 'live')) {
+          remoteVideo.muted = true;
+          updateRemoteAudioControl();
+        }
+      });
+    }
     updateShareView();
   };
   connection.onconnectionstatechange = () => {
@@ -841,6 +1173,14 @@ function onSignalMessage(message) {
   if (message.type === 'room-closed') {
     toast('O anfitrião encerrou a sala.');
     backHome();
+  } else if (message.type === 'kicked') {
+    toast('O anfitrião removeu você da sala.');
+    backHome();
+  } else if (message.type === 'protocol-error') {
+    toast(message.reason === 'rate-limit'
+      ? 'O servidor encerrou a conexão por excesso de mensagens.'
+      : 'O servidor recusou uma mensagem inválida.');
+    backHome();
   } else if (message.type === 'peer-joined') {
     roomPeers.add(message.peerId);
     renderParticipants();
@@ -850,23 +1190,18 @@ function onSignalMessage(message) {
     roomPeers.delete(message.peerId);
     remoteSharingPeers.delete(message.peerId);
     remoteSharing = remoteSharingPeers.size > 0;
+    if (controlPeerId === message.peerId) resetControlState();
     const entry = peerConnections.get(message.peerId);
     entry?.connection.close();
+    if (entry) removeRemotePreview(entry);
     peerConnections.delete(message.peerId);
     remoteSharing = remoteSharingPeers.size > 0;
     if (remoteSharing) {
-      const remaining = [...peerConnections.values()].find(peer => peer.remoteStream);
-      remoteStream = remaining?.remoteStream || null;
-      remoteVideoEntry = remaining || null;
-      remoteVideo.srcObject = remoteStream;
+      if (selectedRemotePeerId === message.peerId) selectedRemotePeerId = null;
+      ensureSelectedRemotePeer();
       if (!lastRemoteFrameAt) scheduleFallbackRequest();
     } else {
-      remoteStream = null;
-      remoteVideoEntry = null;
-      remoteVideo.srcObject = null;
-      remoteCanvas.width = 0;
-      remoteCanvas.height = 0;
-      remoteFrameMode = false;
+      ensureSelectedRemotePeer();
       remoteDirectVideoActive = false;
       lastRemoteFrameAt = 0;
       fallbackRequestCount = 0;
@@ -874,24 +1209,32 @@ function onSignalMessage(message) {
       clearTimeout(fallbackRequestTimer);
     }
     if (!stream) stopFallbackFrames();
-    resetControlState();
     renderParticipants();
     updateShareView();
   } else if (message.type === 'signal') {
     handlePeerSignal(message.from, message.signal).catch(() => toast('A negociação do vídeo falhou. Tente entrar novamente na sala.'));
   } else if (message.type === 'sharing-state') {
-    const wasRemoteSharing = remoteSharingPeers.size > 0;
     const entry = peerConnections.get(message.peerId);
     if (entry) entry.remoteQuality = message.quality === '1080p' ? '1080p' : 'standard';
     if (message.active) remoteSharingPeers.add(message.peerId);
     else remoteSharingPeers.delete(message.peerId);
+    if (entry) {
+      entry.hasFallbackFrame = false;
+      if (entry.previewCanvas) {
+        entry.previewCanvas.width = 0;
+        entry.previewCanvas.height = 0;
+      }
+    }
+    if (!message.active && controlPeerId === message.peerId) resetControlState();
     remoteSharing = remoteSharingPeers.size > 0;
     if (remoteSharing) {
-      if (!wasRemoteSharing) {
+      if (!selectedRemotePeerId || !remoteSharingPeers.has(selectedRemotePeerId)) {
         if (entry) {
           entry.lastRenderedFrameId = 0;
           entry.incomingFrames?.clear();
         }
+        selectedRemotePeerId = null;
+        ensureSelectedRemotePeer();
         lastRemoteFrameAt = 0;
         remoteDirectVideoActive = false;
         fallbackRequestCount = 0;
@@ -903,10 +1246,13 @@ function onSignalMessage(message) {
         entry.relayActive = false;
         entry.lastRelayFrameAt = 0;
       }
-      remoteVideo.muted = !remoteVideo.srcObject?.getAudioTracks().some(track => track.readyState === 'live');
-      remoteVideo.play().catch(() => {});
+      if (selectedRemotePeerId === message.peerId) selectRemotePeer(message.peerId);
       scheduleFallbackRequest();
-    } else if (wasRemoteSharing && !remoteSharing) {
+    } else {
+      if (selectedRemotePeerId === message.peerId) selectedRemotePeerId = null;
+      ensureSelectedRemotePeer();
+    }
+    if (!remoteSharing) {
       clearTimeout(fallbackRequestTimer);
       if (entry) {
         entry.lastRenderedFrameId = 0;
@@ -919,12 +1265,8 @@ function onSignalMessage(message) {
       fallbackSourceStatus = 'unknown';
       remoteCanvas.width = 0;
       remoteCanvas.height = 0;
-      controlGrantedByPeer = false;
-      controlRequestPending = false;
-      clearTimeout(controlRequestTimer);
-      pressedRemoteKeys.clear();
-      pressedRemoteButtons.clear();
     }
+    renderParticipants();
     updateShareView();
   }
 }
@@ -967,11 +1309,21 @@ function receiveRelayedJpeg(sourcePeerId, frameId, jpeg, quality = 'standard') {
 
 function connectToRoom(code, mode, address) {
   if (signalSocket) backHome();
-  const enteredAddress = address.trim().replace(/^wss?:\/\//i, '').replace(/\/$/, '');
-  const hasPort = /:\d+$/.test(enteredAddress);
-  const url = `ws://${enteredAddress}${hasPort ? '' : `:${networkInfo.port}`}`;
+  let endpoint;
+  try {
+    endpoint = new URL(/^wss?:\/\//i.test(address.trim()) ? address.trim() : `ws://${address.trim()}`);
+    if (!['ws:', 'wss:'].includes(endpoint.protocol) || !endpoint.hostname || endpoint.username || endpoint.password) {
+      throw new Error('Unsupported signaling URL');
+    }
+    if (!endpoint.port) endpoint.port = endpoint.protocol === 'wss:' ? '443' : String(networkInfo.port);
+  } catch {
+    toast('Informe um IP ou uma URL ws:// ou wss:// válida.');
+    return;
+  }
+  const usesTls = endpoint.protocol === 'wss:';
+  const url = endpoint.toString();
   let socket;
-  try { socket = new WebSocket(url); } catch { toast('Informe um endereço IP válido do anfitrião.'); return; }
+  try { socket = new WebSocket(url); } catch { toast('Informe um endereço válido do anfitrião.'); return; }
   signalSocket = socket;
   socket.binaryType = 'arraybuffer';
   let completed = false;
@@ -1018,6 +1370,9 @@ function connectToRoom(code, mode, address) {
       completed = true;
       clearTimeout(timeout);
       peerId = message.peerId;
+      roomHostPeerId = message.hostPeerId;
+      signalUsesTls = usesTls;
+      updateTransportSecurityNotice();
       roomPeers = new Set(message.peers);
       Object.assign(mediaDiagnostics, { encoded: 0, rtcChunksSent: 0, relaySent: 0, serverAccepted: 0, serverForwarded: 0, relayReceived: 0, rendered: 0, rejected: 0, lastError: 'nenhum' });
       remoteSharing = Boolean(message.sharingPeers?.length);
@@ -1048,6 +1403,16 @@ function connectToRoom(code, mode, address) {
         const errors = { 'not-found': 'Não encontrei essa sala nesse anfitrião.', exists: 'Esse código de sala já está em uso.', full: 'A sala já está cheia.', invalid: 'O código da sala é inválido.' };
         toast(errors[message.reason] || 'Não foi possível entrar na sala.');
       }
+    } else if (message.type === 'protocol-error') {
+      const wasInRoom = Boolean(activeRoom);
+      completed = true;
+      clearTimeout(timeout);
+      signalSocket = null;
+      socket.close();
+      if (wasInRoom) backHome();
+      toast(message.reason === 'rate-limit'
+        ? 'O servidor encerrou a conexão por excesso de mensagens.'
+        : 'O servidor recusou uma mensagem inválida.');
     } else if (completed) onSignalMessage(message);
   };
   socket.onerror = () => {
@@ -1055,7 +1420,7 @@ function connectToRoom(code, mode, address) {
       completed = true;
       clearTimeout(timeout);
       signalSocket = null;
-      toast('Não consegui conectar ao IP informado. Confira o endereço e a rede.');
+      toast('Não consegui conectar ao servidor informado. Confira o endereço e a rede.');
     }
   };
   socket.onclose = () => {
@@ -1072,6 +1437,7 @@ function stopShare(status = 'Compartilhamento encerrado', notifyPeer = true) {
   if (controlGrantedToPeer) {
     sendControlMessage({ type: 'control:revoked' });
     controlGrantedToPeer = false;
+    controlPeerId = null;
     window.enlaceApp?.revokeControl?.().catch(() => {});
   }
   window.enlaceApp?.setScreenSharing?.(false).catch(() => {});
@@ -1102,7 +1468,7 @@ document.querySelector('#joinRoom').addEventListener('click', () => {
   }
   const serverAddress = document.querySelector('#serverAddress').value.trim();
   if (!serverAddress) {
-    toast('Informe o IP do anfitrião que aparece na sala dele.');
+    toast('Informe o endereço do anfitrião que aparece na sala dele.');
     document.querySelector('#serverAddress').focus();
     return;
   }
@@ -1314,6 +1680,14 @@ function bindRemoteControlSurface(surface) {
     const key = keyCodeFromEvent(event);
     if (!key) return;
     event.preventDefault();
+    const dangerousShortcut = (key === 0x73 && event.altKey) ||
+      (key === 0x2E && event.ctrlKey && event.altKey) ||
+      (key === 0x1B && event.ctrlKey && event.shiftKey);
+    if (dangerousShortcut) {
+      for (const pressedKey of pressedRemoteKeys) sendRemoteInput({ type: 'keyUp', key: pressedKey });
+      pressedRemoteKeys.clear();
+      return;
+    }
     if (event.repeat || pressedRemoteKeys.has(key)) return;
     pressedRemoteKeys.add(key);
     sendRemoteInput({ type: 'keyDown', key });
@@ -1340,24 +1714,29 @@ function handleControlButton() {
   if (controlGrantedByPeer) {
     sendControlMessage({ type: 'control:stop' });
     controlGrantedByPeer = false;
+    controlPeerId = null;
     pressedRemoteKeys.clear();
     pressedRemoteButtons.clear();
     toast('Controle remoto encerrado.');
   } else if (controlGrantedToPeer) {
     sendControlMessage({ type: 'control:revoked' });
     controlGrantedToPeer = false;
+    controlPeerId = null;
     window.enlaceApp?.revokeControl?.().catch(() => {});
     toast('Permissão de controle revogada.');
   } else if (remoteSharing) {
+    controlPeerId = selectedRemotePeerId || remoteSharingPeers.values().next().value || null;
     if (sendControlMessage({ type: 'control:request' })) {
       controlRequestPending = true;
       controlRequestTimer = setTimeout(() => {
         controlRequestPending = false;
+        controlPeerId = null;
         updateControlView();
         toast('O pedido de controle expirou. Tente novamente.');
       }, 30000);
       toast('Pedido enviado para aprovação.');
     } else {
+      controlPeerId = null;
       toast('O canal de controle ainda está conectando. Tente novamente.');
     }
   }
@@ -1456,22 +1835,36 @@ themeButton.addEventListener('click', () => {
 });
 
 renderRooms();
-window.enlaceApp?.getNetworkInfo?.().then(info => {
-  if (info) networkInfo = info;
-  if (activeRoom && roomIsHost) {
-    renderServerAddresses();
-  }
-}).catch(() => {});
+const networkInfoRequest = window.enlaceApp?.getNetworkInfo?.();
+if (networkInfoRequest) {
+  networkInfoPromise = networkInfoRequest.then(info => {
+    if (info) networkInfo = info;
+    if (networkInfo.warning) {
+      console.error(networkInfo.warning);
+      mediaDiagnostics.lastError = networkInfo.warning;
+      toast(networkInfo.warning);
+    }
+    if (activeRoom && roomIsHost) renderServerAddresses();
+    return networkInfo;
+  }).catch(error => {
+    console.error('Não foi possível carregar as configurações de rede:', error);
+    networkInfo.warning = 'Não foi possível carregar as configurações de rede; usando STUN padrão.';
+    mediaDiagnostics.lastError = networkInfo.warning;
+    toast(networkInfo.warning);
+    return networkInfo;
+  });
+}
 window.enlaceApp?.onNetworkEvent?.(event => {
   if (event.type === 'server-error') toast('O servidor local não conseguiu abrir a porta de rede. Reinicie o Enlace.');
 });
 
 window.enlaceApp?.onControlEvent?.(event => {
-  if (event.type === 'worker-stopped') {
+  if (event.type === 'worker-stopped' || event.type === 'expired') {
     if (controlGrantedToPeer) sendControlMessage({ type: 'control:revoked' });
     controlGrantedToPeer = false;
+    controlPeerId = null;
     updateControlView();
-    toast('O controle remoto foi interrompido.');
+    toast(event.type === 'expired' ? 'A sessão de controle remoto expirou.' : 'O controle remoto foi interrompido.');
   }
 });
 

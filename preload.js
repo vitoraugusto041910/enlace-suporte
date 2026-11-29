@@ -8,7 +8,7 @@ contextBridge.exposeInMainWorld('enlaceApp', {
   logout: () => ipcRenderer.invoke('enlace:auth:logout'),
   getNetworkInfo: () => ipcRenderer.invoke('enlace:network-info'),
   setScreenSharing: active => ipcRenderer.invoke('enlace:set-screen-sharing', active),
-  requestControlConsent: () => ipcRenderer.invoke('enlace:request-control-consent'),
+  requestControlConsent: participantId => ipcRenderer.invoke('enlace:request-control-consent', participantId),
   revokeControl: () => ipcRenderer.invoke('enlace:revoke-control'),
   sendRemoteInput: input => ipcRenderer.invoke('enlace:remote-input', input),
   checkForUpdates: () => ipcRenderer.invoke('enlace:check-updates'),

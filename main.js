@@ -1,6 +1,8 @@
 const { app, BrowserWindow, desktopCapturer, dialog, ipcMain, safeStorage, session } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const { WebSocketServer, WebSocket } = require('ws');
+const { isAuthorizedToKick, isValidSignalingMessage } = require('./signaling-protocol');
+const { getIceServerConfiguration } = require('./ice-config');
 const os = require('node:os');
 const { randomBytes, randomUUID, scrypt, timingSafeEqual } = require('node:crypto');
 const { promisify } = require('node:util');
@@ -19,6 +21,8 @@ let inputWorker = null;
 let inputWorkerReady = null;
 let remoteInputWindowStartedAt = 0;
 let remoteInputWindowCount = 0;
+let controlPermissionTimer = null;
+const remoteInputPressedKeys = new Set();
 const signalingRooms = new Map();
 const scryptAsync = promisify(scrypt);
 const AUTH_FILE = 'local-accounts.json';
@@ -194,6 +198,9 @@ function startInputWorker() {
       inputWorkerReady = null;
       inputWorker = null;
       controlPermissionGranted = false;
+      clearTimeout(controlPermissionTimer);
+      controlPermissionTimer = null;
+      remoteInputPressedKeys.clear();
       if (!settled) { settled = true; reject(new Error('O serviço local de entrada foi encerrado.')); }
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.setTitle('Enlace — suporte em tempo real');
@@ -206,6 +213,9 @@ function startInputWorker() {
 
 function revokeControlPermission() {
   controlPermissionGranted = false;
+  clearTimeout(controlPermissionTimer);
+  controlPermissionTimer = null;
+  remoteInputPressedKeys.clear();
   releaseRemoteInputs();
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setTitle('Enlace — suporte em tempo real');
 }
@@ -235,6 +245,16 @@ function removeSocketFromRoom(socket) {
   socket.roomCode = null;
 }
 
+function removePeerFromRoom(room, peer) {
+  const roomCode = peer.roomCode;
+  room.delete(peer);
+  peer.roomCode = null;
+  for (const otherPeer of room) {
+    sendSocketMessage(otherPeer, { type: 'peer-left', peerId: peer.peerId });
+  }
+  if (room.size === 0) signalingRooms.delete(roomCode);
+}
+
 function startSignalingServer() {
   signalingServer = new WebSocketServer({ host: '0.0.0.0', port: SIGNAL_PORT, maxPayload: 600 * 1024 });
   signalingServer.on('connection', socket => {
@@ -242,8 +262,20 @@ function startSignalingServer() {
     socket.roomCode = null;
     socket.isCreator = false;
     socket.isSharing = false;
+    socket.messageWindowStartedAt = Date.now();
+    socket.messageWindowCount = 0;
     socket.on('error', () => {});
     socket.on('message', (raw, isBinary) => {
+      const now = Date.now();
+      if (now - socket.messageWindowStartedAt >= 10000) {
+        socket.messageWindowStartedAt = now;
+        socket.messageWindowCount = 0;
+      }
+      if (++socket.messageWindowCount > 300) {
+        sendSocketMessage(socket, { type: 'protocol-error', reason: 'rate-limit' });
+        socket.close(1008, 'Message rate limit exceeded');
+        return;
+      }
       const activeRoomSockets = signalingRooms.get(socket.roomCode);
       if (isBinary) {
         if (!activeRoomSockets || !socket.isSharing || raw.byteLength < 44 || raw.byteLength > 64 * 1024 ||
@@ -256,7 +288,16 @@ function startSignalingServer() {
         return;
       }
       let message;
-      try { message = JSON.parse(raw.toString()); } catch { return; }
+      try { message = JSON.parse(raw.toString()); } catch (error) {
+        console.warn('Invalid signaling JSON:', error.message);
+        sendSocketMessage(socket, { type: 'protocol-error', reason: 'invalid-message' });
+        return;
+      }
+      const maxMessageBytes = message?.type === 'screen-frame' ? 500 * 1024 : 128 * 1024;
+      if (!isValidSignalingMessage(message) || raw.byteLength > maxMessageBytes) {
+        sendSocketMessage(socket, { type: 'protocol-error', reason: 'invalid-message' });
+        return;
+      }
 
       if (message.type === 'create' || message.type === 'join') {
         if (socket.roomCode || !/^[A-Z]{3}[0-9]{4}$/.test(message.roomCode || '')) {
@@ -284,7 +325,7 @@ function startSignalingServer() {
         const peers = [...room].map(peer => peer.peerId);
         socket.roomCode = message.roomCode;
         room.add(socket);
-        sendSocketMessage(socket, { type: 'joined', peerId: socket.peerId, peers, sharingPeers: [...room].filter(peer => peer !== socket && peer.isSharing).map(peer => peer.peerId), sharingQualities: Object.fromEntries([...room].filter(peer => peer !== socket && peer.isSharing).map(peer => [peer.peerId, peer.shareQuality || 'standard'])) });
+        sendSocketMessage(socket, { type: 'joined', peerId: socket.peerId, hostPeerId: [...room].find(peer => peer.isCreator)?.peerId || socket.peerId, peers, sharingPeers: [...room].filter(peer => peer !== socket && peer.isSharing).map(peer => peer.peerId), sharingQualities: Object.fromEntries([...room].filter(peer => peer !== socket && peer.isSharing).map(peer => [peer.peerId, peer.shareQuality || 'standard'])) });
         for (const peer of room) {
           if (peer !== socket) sendSocketMessage(peer, { type: 'peer-joined', peerId: socket.peerId });
         }
@@ -313,11 +354,17 @@ function startSignalingServer() {
         const target = [...room].find(peer => peer.peerId === message.to);
         if (target) sendSocketMessage(target, { type: 'signal', from: socket.peerId, signal: message.signal });
       } else if (message.type === 'sharing-state') {
-        socket.isSharing = Boolean(message.active);
+        socket.isSharing = message.active;
         socket.shareQuality = message.quality === '1080p' ? '1080p' : 'standard';
         for (const peer of room) {
           if (peer !== socket) sendSocketMessage(peer, { type: 'sharing-state', peerId: socket.peerId, active: socket.isSharing, quality: socket.shareQuality });
         }
+      } else if (message.type === 'kick' && isAuthorizedToKick(socket, message.peerId)) {
+        const target = [...room].find(peer => peer.peerId === message.peerId && peer !== socket);
+        if (!target) return;
+        sendSocketMessage(target, { type: 'kicked' });
+        removePeerFromRoom(room, target);
+        target.close(1000, 'Removed by the room host');
       } else if (message.type === 'leave') {
         removeSocketFromRoom(socket);
       }
@@ -519,19 +566,24 @@ app.whenReady().then(() => {
       return false;
     }
   });
-  ipcMain.handle('enlace:network-info', () => ({ port: SIGNAL_PORT, addresses: getNetworkAddresses() }));
+  ipcMain.handle('enlace:network-info', () => ({
+    port: SIGNAL_PORT,
+    addresses: getNetworkAddresses(),
+    ...getIceServerConfiguration()
+  }));
   ipcMain.handle('enlace:set-screen-sharing', (event, active) => {
     if (event.sender !== mainWindow?.webContents) return false;
     localScreenSharing = Boolean(active);
     if (!localScreenSharing) revokeControlPermission();
     return true;
   });
-  ipcMain.handle('enlace:request-control-consent', async event => {
+  ipcMain.handle('enlace:request-control-consent', async (event, participantId) => {
     if (event.sender !== mainWindow?.webContents || !localScreenSharing || process.platform !== 'win32') return false;
+    const participant = /^[0-9a-f]{8}$/i.test(participantId || '') ? `Participante ${participantId}` : 'Um participante';
     const result = await dialog.showMessageBox(mainWindow, {
       type: 'question',
       title: 'Pedido de controle remoto',
-      message: 'A pessoa conectada quer controlar o mouse e o teclado deste computador.',
+      message: `${participant} quer controlar o mouse e o teclado deste computador.`,
       detail: 'Se permitir, ela poderá controlar o computador inteiro: mover o mouse, clicar e digitar, inclusive em aplicativos fora da janela transmitida. Só aceite se você conhece e confia nessa pessoa. Você pode revogar a permissão no Enlace a qualquer momento.',
       buttons: ['Permitir nesta sessão', 'Recusar'],
       defaultId: 1,
@@ -542,6 +594,14 @@ app.whenReady().then(() => {
     try {
       await startInputWorker();
       controlPermissionGranted = true;
+      clearTimeout(controlPermissionTimer);
+      controlPermissionTimer = setTimeout(() => {
+        if (!controlPermissionGranted) return;
+        revokeControlPermission();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('enlace:control-event', { type: 'expired' });
+        }
+      }, 30 * 60 * 1000);
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setTitle('Enlace — controle remoto ativo');
       return true;
     } catch (error) {
@@ -568,6 +628,22 @@ app.whenReady().then(() => {
       return sendInputWorkerCommand({ type: 'move', x, y });
     }
     if (['keyDown', 'keyUp'].includes(input.type) && Number.isInteger(input.key) && input.key > 0 && input.key < 256 && input.key !== 0x5B && input.key !== 0x5C) {
+      if (input.type === 'keyDown') {
+        const ctrl = remoteInputPressedKeys.has(0x11) || remoteInputPressedKeys.has(0xA2) || remoteInputPressedKeys.has(0xA3);
+        const alt = remoteInputPressedKeys.has(0x12) || remoteInputPressedKeys.has(0xA4) || remoteInputPressedKeys.has(0xA5);
+        const shift = remoteInputPressedKeys.has(0x10) || remoteInputPressedKeys.has(0xA0) || remoteInputPressedKeys.has(0xA1);
+        const dangerousShortcut = (input.key === 0x73 && alt) ||
+          (input.key === 0x2E && ctrl && alt) ||
+          (input.key === 0x1B && ctrl && shift);
+        if (dangerousShortcut) {
+          releaseRemoteInputs();
+          remoteInputPressedKeys.clear();
+          return false;
+        }
+        remoteInputPressedKeys.add(input.key);
+      } else {
+        remoteInputPressedKeys.delete(input.key);
+      }
       return sendInputWorkerCommand({ type: input.type, key: input.key });
     }
     if (['buttonDown', 'buttonUp'].includes(input.type) && ['left', 'right', 'middle'].includes(input.button)) {

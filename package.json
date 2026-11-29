@@ -12,6 +12,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
+    "test": "node --test",
     "pack": "electron-builder --dir",
     "dist": "electron-builder --win nsis --publish never"
   },
@@ -33,6 +34,9 @@
       "index.html",
       "styles.css",
       "app.js",
+      "media-stats.js",
+      "signaling-protocol.js",
+      "ice-config.js",
       "main.js",
       "preload.js",
       "screen-picker.html",

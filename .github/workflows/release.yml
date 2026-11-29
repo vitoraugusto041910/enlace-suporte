@@ -21,13 +21,29 @@ jobs:
           cache: npm
       - name: Instalar dependências
         run: npm ci
+      - name: Executar testes
+        run: npm test
+      - name: Validar versão da tag
+        shell: pwsh
+        run: |
+          $version = node -p "require('./package.json').version"
+          if ($env:GITHUB_REF_NAME -ne "v$version") {
+            throw "A tag $env:GITHUB_REF_NAME não corresponde à versão $version do package.json."
+          }
       - name: Gerar instalador e metadados sem publicar em paralelo
         run: npm run dist
+      - name: Gerar hash SHA-256 do instalador
+        shell: pwsh
+        run: |
+          $version = node -p "require('./package.json').version"
+          $installer = "dist/Enlace-Setup-$version.exe"
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  Enlace-Setup-$version.exe" | Set-Content "dist/Enlace-Setup-$version.exe.sha256" -Encoding ascii
       - name: Criar uma Release e enviar todos os arquivos juntos
         shell: pwsh
         run: |
           $version = node -p "require('./package.json').version"
           $installer = "dist/Enlace-Setup-$version.exe"
-          gh release create "$env:GITHUB_REF_NAME" $installer "${installer}.blockmap" dist/latest.yml --title "Enlace $version" --generate-notes --verify-tag
+          gh release create "$env:GITHUB_REF_NAME" $installer "${installer}.blockmap" "$installer.sha256" dist/latest.yml --title "Enlace $version" --generate-notes --verify-tag
         env:
           GH_TOKEN: ${{ github.token }}
