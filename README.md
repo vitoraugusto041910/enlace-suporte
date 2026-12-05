@@ -52,3 +52,7 @@ O instalador fica em `dist`. O atualizador consulta as GitHub Releases do reposi
 Durante uma transmissão, a outra pessoa pode solicitar controle. O Enlace mostra uma confirmação do Windows no computador compartilhado; só depois de aceitar o mouse e o teclado são liberados. O controle pode alcançar o computador inteiro, inclusive aplicativos que não aparecem na janela transmitida. Use apenas com alguém de confiança e revogue pelo painel da sala quando quiser. O aplicativo recusa encaminhar Alt+F4, Ctrl+Alt+Del e Ctrl+Shift+Esc como atalhos remotos.
 
 A permissão termina quando o compartilhamento acaba ou o canal WebRTC se desconecta e expira após 30 minutos. O Windows bloqueia a interação com a tela de login e com avisos de segurança do sistema. Nesta versão, o controle remoto está disponível no Windows e usa o canal de dados WebRTC daquele participante; a conexão pode usar TURN quando configurado.
+
+## Capitaly FVJ
+
+O repositório também contém o aplicativo de finanças pessoais Capitaly FVJ, em [capitaly-fvj](capitaly-fvj/). Consulte o README nessa pasta para iniciar o app ou gerar o instalador do Windows.

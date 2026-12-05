@@ -1,0 +1,40 @@
+{
+  "name": "capitaly-fvj",
+  "version": "1.0.0",
+  "description": "Dashboard pessoal para finanças, gastos, investimentos e metas.",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder --win nsis --publish never"
+  },
+  "devDependencies": {
+    "electron": "^41.0.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "br.capitaly.fvj",
+    "productName": "Capitaly FVJ",
+    "artifactName": "Capitaly-FVJ-Setup-${version}.${ext}",
+    "npmRebuild": false,
+    "files": [
+      "index.html",
+      "styles.css",
+      "app.js",
+      "main.js"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  }
+}
