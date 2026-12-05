@@ -1,6 +1,6 @@
 {
   "name": "capitaly-fvj",
-  "version": "1.0.0",
+  "version": "1.0.1-capitaly",
   "description": "Dashboard pessoal para finanças, gastos, investimentos e metas.",
   "main": "main.js",
   "private": true,
@@ -23,7 +23,8 @@
       "styles.css",
       "theme.css",
       "app.js",
-      "main.js"
+      "main.js",
+      "preload.js"
     ],
     "directories": {
       "output": "dist"
@@ -31,11 +32,20 @@
     "win": {
       "target": "nsis"
     },
+    "publish": {
+      "provider": "github",
+      "owner": "vitoraugusto041910",
+      "repo": "enlace-suporte",
+      "channel": "capitaly"
+    },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true
     }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

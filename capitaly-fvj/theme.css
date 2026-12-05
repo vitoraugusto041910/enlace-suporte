@@ -86,3 +86,32 @@ body.theme-dark svg .grid-line { stroke: #2b3931; }
 body.theme-dark svg .axis-label { fill: #9aa99f; }
 
 #themeToggle { font-size: 16px; }
+
+.update-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid #dfe7df;
+  border-radius: 9px;
+  padding: 8px 11px;
+  background: #fff;
+  color: #45604d;
+  font-size: 10px;
+  font-weight: 700;
+}
+.update-button:hover { background: #eff5ec; border-color: #b9cdb9; }
+.update-button span { font-size: 15px; }
+.update-progress { display: flex; align-items: center; gap: 10px; margin: 8px 0 12px; }
+.update-progress[hidden] { display: none; }
+.update-progress-track { height: 7px; flex: 1; overflow: hidden; border-radius: 99px; background: #edf1eb; }
+.update-progress-track span { display: block; width: 0; height: 100%; border-radius: inherit; background: #82a965; transition: width .18s; }
+.update-progress small { min-width: 32px; color: #76847a; font-size: 10px; text-align: right; }
+body.theme-dark .update-button { background: #19231d; border-color: #2b3931; color: #c1d6c2; }
+body.theme-dark .update-button:hover { background: #24372a; border-color: #506857; }
+body.theme-dark .update-progress-track { background: #2a3930; }
+body.theme-dark .update-progress small { color: #a2b0a7; }
+
+@media(max-width:480px) {
+  .update-button { padding: 7px; font-size: 0; }
+  .update-button span { font-size: 15px; }
+}

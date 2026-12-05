@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   release:
+    if: ${{ !endsWith(github.ref_name, '-capitaly') }}
     runs-on: windows-latest
     steps:
       - name: Baixar o código

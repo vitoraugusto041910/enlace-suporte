@@ -1,0 +1,54 @@
+name: Publicar atualização do Capitaly FVJ
+
+on:
+  push:
+    tags:
+      - "v*-capitaly"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v4
+
+      - name: Preparar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: capitaly-fvj/package-lock.json
+
+      - name: Validar versão da tag
+        shell: pwsh
+        run: |
+          $version = node -p "require('./capitaly-fvj/package.json').version"
+          if ($env:GITHUB_REF_NAME -ne "v$version") {
+            throw "A tag $env:GITHUB_REF_NAME não corresponde à versão $version do Capitaly FVJ."
+          }
+
+      - name: Instalar dependências e gerar instalador
+        working-directory: capitaly-fvj
+        run: |
+          npm ci
+          npm run dist
+
+      - name: Conferir arquivos de atualização
+        shell: pwsh
+        run: |
+          $version = node -p "require('./capitaly-fvj/package.json').version"
+          $installer = "capitaly-fvj/dist/Capitaly-FVJ-Setup-$version.exe"
+          if (!(Test-Path $installer)) { throw "Instalador ausente: $installer" }
+          if (!(Test-Path "capitaly-fvj/dist/capitaly.yml")) { throw "Manifesto capitaly.yml ausente." }
+
+      - name: Publicar release de atualização
+        shell: pwsh
+        run: |
+          $version = node -p "require('./capitaly-fvj/package.json').version"
+          $installer = "capitaly-fvj/dist/Capitaly-FVJ-Setup-$version.exe"
+          gh release create "$env:GITHUB_REF_NAME" $installer "${installer}.blockmap" capitaly-fvj/dist/capitaly.yml --prerelease --title "Capitaly FVJ $version" --generate-notes --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
