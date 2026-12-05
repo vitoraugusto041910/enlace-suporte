@@ -31,5 +31,9 @@
   $('#monthFilter').addEventListener('change',e=>{if(e.target.value){selectedMonth=e.target.value;render()}});$('#searchTransactions').addEventListener('input',render);$('#exportButton').addEventListener('click',exportData);$('#settingsExport').addEventListener('click',exportData);$('#settingsButton').addEventListener('click',()=>open('settings'));
   $('#importFile').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;try{const b=JSON.parse(await f.text());if(!Array.isArray(b.transactions)||!Array.isArray(b.investments)||!Array.isArray(b.goals))throw Error();if(confirm('Importar este backup substituirá os dados atuais. Deseja continuar?')){data={transactions:b.transactions,investments:b.investments,goals:b.goals};save();render();close();toast('Backup importado.')}}catch{toast('Não foi possível ler esse arquivo de backup.')}finally{e.target.value=''}});
   $('#clearData').addEventListener('click',()=>{if(confirm('Apagar todas as movimentações, investimentos e metas deste dispositivo? Esta ação não pode ser desfeita.')){data={...blank};save();render();close();toast('Dados apagados.')}});
+  const themeKey='capitaly-theme';
+  function setTheme(theme){const dark=theme==='dark';document.body.classList.toggle('theme-dark',dark);const button=$('#themeToggle');button.textContent=dark?'☀':'☾';button.title=dark?'Ativar modo claro':'Ativar modo escuro';button.setAttribute('aria-label',button.title);document.querySelector('meta[name="theme-color"]')?.setAttribute('content',dark?'#111914':'#f5f6f2')}
+  $('#themeToggle').addEventListener('click',()=>{const next=document.body.classList.contains('theme-dark')?'light':'dark';localStorage.setItem(themeKey,next);setTheme(next)});
+  setTheme(localStorage.getItem(themeKey)==='dark'?'dark':'light');
   const hash=location.hash.slice(1),views=['inicio','movimentacoes','investimentos','metas'];showView(views.includes(hash)?hash:'inicio');render();
 })();

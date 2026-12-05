@@ -21,6 +21,7 @@
     "files": [
       "index.html",
       "styles.css",
+      "theme.css",
       "app.js",
       "main.js"
     ],

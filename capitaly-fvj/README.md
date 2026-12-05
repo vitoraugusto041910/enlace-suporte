@@ -24,3 +24,4 @@ Também é possível abrir `index.html` diretamente no navegador.
 ## Dados e privacidade
 
 Os dados ficam no `localStorage` do navegador e dispositivo em que o app foi aberto. Use a opção de backup regularmente; limpar os dados do navegador pode apagar suas informações. O app não se conecta a bancos ou corretoras e não fornece recomendações financeiras. Os valores dos investimentos são atualizados manualmente.
+O tema claro ou escuro pode ser alternado pelo botão no topo; a preferência fica salva neste dispositivo.
