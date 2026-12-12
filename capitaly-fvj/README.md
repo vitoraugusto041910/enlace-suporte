@@ -30,4 +30,10 @@ O tema claro ou escuro pode ser alternado pelo botão no topo; a preferência fi
 
 O botão **Atualizar** consulta as releases do canal do Capitaly, baixa uma nova versão e oferece reiniciar o aplicativo para concluir a atualização. O instalador `1.0.0` foi criado antes do atualizador e não consegue atualizar a si mesmo; instale uma vez a versão `1.0.1-capitaly` para habilitar as próximas atualizações pelo botão.
 
-Para publicar uma versão nova, entre em `capitaly-fvj` e rode `npm version 1.0.2-capitaly --no-git-tag-version` (sempre incremente a versão). Envie esse commit para `main` e publique a tag correspondente `v1.0.2-capitaly`. O GitHub Actions gera a release de atualização separada do Enlace.
+Para publicar uma versão nova, entre em `capitaly-fvj` e rode `npm version 1.0.3-capitaly --no-git-tag-version` (sempre incremente a versão). Envie esse commit para `main` e publique a tag correspondente `v1.0.3-capitaly`. O GitHub Actions gera a release de atualização separada do Enlace.
+
+## Gráfico e posições de ativos
+
+O dashboard inclui o widget oficial Advanced Chart do TradingView e requer conexão à internet. Na carteira, cadastre ticker B3, quantidade e preço médio de compra; o Capitaly calcula o capital aplicado e o valor total da posição usando a cotação disponível. Posições com ticker tentam atualizar ao abrir o aplicativo, a cada 12 horas e pelo botão **Atualizar cotações**.
+
+As cotações vêm da brapi, não do TradingView. A fonte pode atrasar cerca de 30 minutos; o plano gratuito informa 1.000 requisições por mês e requer chave para ativos além de PETR4, VALE3, MGLU3 e ITUB4. A chave é salva localmente neste dispositivo e não deve ser commitada no GitHub. Consulte [limites da brapi](https://brapi.dev/faq/api-e-gratis-mesmo).

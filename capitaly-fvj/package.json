@@ -1,6 +1,6 @@
 {
   "name": "capitaly-fvj",
-  "version": "1.0.1-capitaly",
+  "version": "1.0.2-capitaly",
   "description": "Dashboard pessoal para finanças, gastos, investimentos e metas.",
   "main": "main.js",
   "private": true,

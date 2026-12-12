@@ -106,12 +106,45 @@ body.theme-dark svg .axis-label { fill: #9aa99f; }
 .update-progress-track { height: 7px; flex: 1; overflow: hidden; border-radius: 99px; background: #edf1eb; }
 .update-progress-track span { display: block; width: 0; height: 100%; border-radius: inherit; background: #82a965; transition: width .18s; }
 .update-progress small { min-width: 32px; color: #76847a; font-size: 10px; text-align: right; }
+.trading-panel { margin: 0 0 15px; }
+.trading-heading { align-items: center; }
+.symbol-search { display: flex; align-items: center; gap: 10px; }
+.symbol-search input { width: 190px; height: 34px; border: 1px solid #e6ebe5; border-radius: 8px; padding: 0 9px; background: #fcfdfa; color: #39483e; font: 10px 'DM Sans', sans-serif; text-transform: uppercase; }
+.trading-view-shell { height: 390px; margin-top: 15px; overflow: hidden; border: 1px solid #edf0eb; border-radius: 10px; }
+.tradingview-widget-container, .tradingview-widget-container__widget { width: 100%; height: 100%; }
+.tradingview-widget-container iframe { width: 100%; height: 100%; border: 0; }
+.chart-attribution { margin-top: 8px; color: #9aa39d; font-size: 9px; }
+.chart-attribution a { color: #5e7a65; text-decoration: underline; }
+.calculated-capital { display: flex; justify-content: space-between; align-items: center; margin: -2px 0 14px; padding: 10px 11px; border-radius: 8px; background: #eff4ec; color: #78867b; font-size: 10px; }
+.calculated-capital b { color: #355d40; font: 700 12px Manrope, sans-serif; }
+.quote-help, .quote-token-field > small { display: block; margin: 0 0 12px; color: #8c9990; font-size: 9px; line-height: 1.5; }
+.quote-help { margin-top: -4px; }
+.quote-token-field { margin: 16px 0 20px; padding: 13px; border: 1px solid #e9eee8; border-radius: 9px; }
+.quote-token-field .form-field { margin-bottom: 8px; }
+.quote-token-field > small a { color: #427352; text-decoration: underline; }
+.quote-status { margin: 11px 0 5px; color: #8f9b92; font-size: 9px; }
+.quote-refresh { white-space: nowrap; }
 body.theme-dark .update-button { background: #19231d; border-color: #2b3931; color: #c1d6c2; }
 body.theme-dark .update-button:hover { background: #24372a; border-color: #506857; }
 body.theme-dark .update-progress-track { background: #2a3930; }
 body.theme-dark .update-progress small { color: #a2b0a7; }
+body.theme-dark .symbol-search input { background: #19231d; border-color: #2b3931; color: #dce6df; }
+body.theme-dark .trading-view-shell { border-color: #2b3931; }
+body.theme-dark .chart-attribution { color: #9aa99f; }
+body.theme-dark .chart-attribution a,
+body.theme-dark .quote-token-field > small a { color: #a5d1a9; }
+body.theme-dark .calculated-capital { background: #24352a; color: #9ead9f; }
+body.theme-dark .calculated-capital b { color: #c5dfbd; }
+body.theme-dark .quote-help,
+body.theme-dark .quote-token-field > small,
+body.theme-dark .quote-status { color: #a0aea4; }
+body.theme-dark .quote-token-field { border-color: #2b3931; }
 
 @media(max-width:480px) {
   .update-button { padding: 7px; font-size: 0; }
   .update-button span { font-size: 15px; }
+  .trading-heading { align-items: flex-start; flex-direction: column; }
+  .symbol-search, .symbol-search label, .symbol-search input { width: 100%; }
+  .trading-view-shell { height: 320px; }
+  .quote-refresh { padding: 8px 10px; font-size: 9px; }
 }
