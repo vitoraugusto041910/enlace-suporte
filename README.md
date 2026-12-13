@@ -56,3 +56,9 @@ A permissão termina quando o compartilhamento acaba ou o canal WebRTC se descon
 ## Capitaly FVJ
 
 O repositório também contém o aplicativo de finanças pessoais Capitaly FVJ, em [capitaly-fvj](capitaly-fvj/). Consulte o README nessa pasta para iniciar o app ou gerar o instalador do Windows.
+
+## Crypto Agent
+
+O [Crypto Agent](crypto-agent/) consulta dados públicos de cripto e mantém um saldo fictício para paper trading. Não envia ordens a corretoras nem conecta contas ou carteiras.
+
+Para preparar acesso ao dashboard pelo celular fora de casa, consulte [crypto-agent/DEPLOY.md](crypto-agent/DEPLOY.md).

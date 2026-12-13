@@ -6,3 +6,11 @@ enlace-suporte/
 .env.*
 *.pem
 *.key
+crypto-agent/.venv/
+crypto-agent/**/__pycache__/
+crypto-agent/**/*.py[cod]
+crypto-agent/**/*.egg-info/
+crypto-agent/.pytest_cache/
+crypto-agent/*.sqlite3
+crypto-agent/data/raw/*
+crypto-agent/data/processed/*

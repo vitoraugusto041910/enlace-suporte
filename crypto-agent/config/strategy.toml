@@ -1,0 +1,15 @@
+[bot]
+symbol = "BTC/USDT"
+exchange = "binance"
+timeframe = "5m"
+confirmation_timeframe = "15m"
+initial_balance = 1000.0
+max_risk_fraction = 0.005
+daily_loss_fraction = 0.02
+fee_rate = 0.001
+slippage_rate = 0.0005
+atr_stop_multiple = 1.5
+reward_risk = 2.0
+volume_window = 20
+max_data_age_intervals = 2.5
+database_path = "crypto_agent.sqlite3"
