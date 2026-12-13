@@ -13,8 +13,8 @@ from crypto_agent.execution.paper_engine import process_latest
 
 st.set_page_config(page_title="Crypto Agent · Paper", layout="wide")
 st.title("Crypto Agent · Paper Trading")
-st.caption("Dados públicos da Binance · operações simuladas localmente · nenhuma ordem real")
 cfg = load_settings(ROOT / "config" / "strategy.toml")
+st.caption(f"Dados públicos da {cfg.exchange.title()} · operações simuladas · nenhuma ordem real")
 store = Store(ROOT / cfg.database_path)
 try:
     primary = fetch_ohlcv(cfg.symbol, cfg.timeframe, exchange_id=cfg.exchange)

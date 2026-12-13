@@ -4,7 +4,7 @@ import pandas as pd
 import numpy as np
 
 
-def fetch_ohlcv(symbol: str, timeframe: str, limit: int = 300, exchange_id: str = "binance") -> pd.DataFrame:
+def fetch_ohlcv(symbol: str, timeframe: str, limit: int = 300, exchange_id: str = "kraken") -> pd.DataFrame:
     exchange_class = getattr(ccxt, exchange_id)
     exchange = exchange_class({"enableRateLimit": True})
     rows = exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)

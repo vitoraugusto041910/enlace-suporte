@@ -1,6 +1,6 @@
 [bot]
 symbol = "BTC/USDT"
-exchange = "binance"
+exchange = "kraken"
 timeframe = "5m"
 confirmation_timeframe = "15m"
 initial_balance = 1000.0

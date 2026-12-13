@@ -1,6 +1,6 @@
 # Crypto Agent (paper trading)
 
-Bot educacional de paper trading para BTC/USDT. Consulta candles públicos da Binance pela CCXT; não contém integração de ordens, autenticação de conta, carteira nem campos para chaves privadas. As posições e o saldo fictício são mantidos no SQLite local.
+Bot educacional de paper trading para BTC/USDT. Consulta candles públicos da Kraken pela CCXT; não contém integração de ordens, autenticação de conta, carteira nem campos para chaves privadas. As posições e o saldo fictício são mantidos no SQLite local.
 
 ## Iniciar
 

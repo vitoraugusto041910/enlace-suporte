@@ -6,7 +6,7 @@ import tomllib
 @dataclass(frozen=True)
 class Settings:
     symbol: str = "BTC/USDT"
-    exchange: str = "binance"
+    exchange: str = "kraken"
     timeframe: str = "5m"
     confirmation_timeframe: str = "15m"
     initial_balance: float = 1000.0

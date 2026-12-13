@@ -13,6 +13,6 @@ O Streamlit Community Cloud hospeda gratuitamente e exige conta de uma pessoa co
 
 ## Estado dos dados
 
-A instância hospedada roda em outro computador: ela consulta dados públicos da Binance por conta própria e usa o banco SQLite da própria instância. Ela não acessa o computador de casa nem o banco local. O estado local e o hospedado são separados; para manter o histórico da instância hospedada de forma durável, será preciso adicionar armazenamento remoto persistente antes de depender dele.
+A instância hospedada roda em outro computador: ela consulta dados públicos da Kraken por conta própria e usa o banco SQLite da própria instância. Ela não acessa o computador de casa nem o banco local. O estado local e o hospedado são separados; para manter o histórico da instância hospedada de forma durável, será preciso adicionar armazenamento remoto persistente antes de depender dele.
 
 Este dashboard mostra apenas paper trading. Ele não conecta conta de corretora nem envia ordens.
